@@ -32,9 +32,10 @@ export function roomPresentation(client:MatrixClient,room:Room,peers:Map<string,
     !create?.type&&joinRule!=='public'&&namedForPeer?other.userId:undefined;
   const peer=peers.get(room.roomId)??(room.getInvitedAndJoinedMemberCount()<=2?room.getDMInviter():undefined)??inferred;
   const saved=room.roomId===savedMessagesId(client);
+  const roomAvatar=room.getMxcAvatarUrl();
   return {
     peer:saved?undefined:peer,
-    avatar:{name:room.name,mxc:room.getMxcAvatarUrl()||(peer?userPresentation(client,room,peer).mxc:null),identity:room.roomId,saved},
+    avatar:{name:room.name,mxc:roomAvatar||(peer?userPresentation(client,room,peer).mxc:null),identity:!saved&&!roomAvatar&&peer?peer:room.roomId,saved},
   };
 }
 

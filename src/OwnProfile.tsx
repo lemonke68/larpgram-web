@@ -9,7 +9,7 @@ import {useProfileBio} from './ProfileBio';
 type Profile={client:MatrixClient;userId:string;name:string;mxc?:string|null};
 export type ProfilePatch={name?:string;mxc?:string};
 const accept='image/png,image/jpeg,image/webp,image/gif,image/avif';
-export function OwnProfile({userId,name,mxc,bio,onEdit,onPhoto}:{userId:string;name:string;mxc?:string|null;bio:ReturnType<typeof useProfileBio>;onEdit:()=>void;onPhoto:(file:File)=>void}){
+export function OwnProfile({userId,name,mxc,bio,onPhoto}:{userId:string;name:string;mxc?:string|null;bio:ReturnType<typeof useProfileBio>;onPhoto:(file:File)=>void}){
  const picker=useRef<HTMLInputElement>(null);
  const [copied,setCopied]=useState('');
  const [photoError,setPhotoError]=useState('');
@@ -23,12 +23,12 @@ export function OwnProfile({userId,name,mxc,bio,onEdit,onPhoto}:{userId:string;n
      else if(file)setPhotoError('Выберите изображение PNG, JPEG, WebP, GIF или AVIF.');
     }}/>
    </div>
-   <Button variant="plain" className="own-name" onClick={onEdit} id="profile-identity"><strong>{name}</strong><small>{userHandle(userId)}</small></Button>
+   <h3 className="own-name">{name}</h3>
    {photoError&&<p role="alert">{photoError}</p>}
   </div>
   <div className="settings-group glass own-info">
    <Button variant="plain" className="settings-row" aria-label="Копировать Matrix ID" onClick={()=>void (async()=>{try{await navigator.clipboard.writeText(userId);setCopied('Matrix ID скопирован')}catch{setCopied('Не удалось скопировать Matrix ID')}})()}>
-    <span className="settings-label"><strong>{userId}</strong><small>Matrix ID</small></span><Icon name="copy" size={18}/>
+    <span className="settings-label"><strong title={userId}>{userHandle(userId)}</strong><small>Matrix ID</small></span><Icon name="copy" size={18}/>
    </Button>
    <p className="profile-copy-status" role="status">{copied}</p>
    <div className="profile-bio"><small>О себе</small>

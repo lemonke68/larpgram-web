@@ -12,12 +12,12 @@ import type {useProfileNavigation,ProfilePage} from './ProfileNavigation';
 import {Icon,type IconName} from './Icon';
 
 const sections=[
- ['account','Аккаунт','account','#7C5CE6'],
- ['chats-settings','Настройки чатов','chat','#F0A030'],
- ['privacy','Конфиденциальность','lock','#3DB46D'],
- ['encryption','Шифрование и ключи','shield','#9B6BF0'],
- ['notifications','Уведомления','bell','#EF5A5A'],
- ['devices','Устройства','devices','#2DB7A3'],
+ ['account','Аккаунт','account','#7C5CE6','Почта и пароль'],
+ ['chats-settings','Настройки чатов','chat','#F0A030','Тема и фон переписки'],
+ ['privacy','Конфиденциальность','lock','#3DB46D','Заблокированные пользователи'],
+ ['encryption','Шифрование и ключи','shield','#9B6BF0','Резервная копия и восстановление'],
+ ['notifications','Уведомления','bell','#EF5A5A','Аккаунт и приглушённые чаты'],
+ ['devices','Устройства','devices','#2DB7A3','Сеансы аккаунта'],
 ] as const;
 const titles:Partial<Record<ProfilePage,string>>={profile:'Профиль',email:'Почта',password:'Пароль',blocked:'Заблокированные пользователи',recovery:'Восстановление истории'};
 const id=(page:string)=>'profile-row-'+page;
@@ -73,17 +73,20 @@ export function ProfileWorkspace({client,session,nav,name,mxc,onUpdate,chooseRoo
  return <section className="area profile-area profile-workspace" aria-label={title??'Изменить профиль'}>
  {page==='edit'?<ProfileEditor client={client} userId={session.userId} name={name} mxc={mxc} bio={bio} initialFile={initialFile} onUpdate={onUpdate}
   onDone={()=>{setNotice('Профиль обновлён');nav.setBusy(false);nav.back()}} onCancel={nav.back} onBusy={nav.setBusy}/>:<>
-  <header className="area-heading profile-heading"><IconButton icon="arrowBack" label="Назад" disabled={busy} onClick={nav.back}/><h2 tabIndex={-1}>{title}</h2></header>
+  <header className="area-heading profile-heading"><IconButton icon="arrowBack" label="Назад" disabled={busy} onClick={nav.back}/><h2 tabIndex={-1}>{title}</h2>
+   {page==='profile'&&<IconButton id="edit-profile" icon="edit" label="Изменить профиль" onClick={()=>{
+    setNotice('');setInitialFile(null);nav.open('edit','edit-profile');
+   }}/>}
+  </header>
   <div className="profile-inner">
    {error&&<p className="error" role="alert">{error}</p>}
    {page==='profile'&&<>
     <OwnProfile userId={session.userId} name={name} mxc={mxc} bio={bio}
-     onEdit={()=>{setNotice('');setInitialFile(null);nav.open('edit','profile-identity')}}
      onPhoto={file=>{setNotice('');setInitialFile(file);nav.open('edit','profile-camera')}}/>
     {notice&&<p role="status">{notice}</p>}
     <Group>
-     <SettingsRow icon="bookmark" color="#5B8DEF" disabled={busy} onClick={()=>void run(async()=>chooseRoom(await openSavedMessages(client)),'Не удалось открыть Избранное. Повторите попытку.')}>Избранное</SettingsRow>
-     {sections.map(([next,label,icon,color])=>row(next,label,icon,next==='encryption'&&keyState?(keyState.backup?'Резервная копия найдена':'Резервной копии нет'):undefined,color))}
+     <SettingsRow icon="bookmark" color="var(--accent)" disabled={busy} onClick={()=>void run(async()=>chooseRoom(await openSavedMessages(client)),'Не удалось открыть Избранное. Повторите попытку.')}>Избранное</SettingsRow>
+     {sections.map(([next,label,icon,color,detail])=>row(next,label,icon,next==='encryption'&&keyState?(keyState.backup?'Резервная копия найдена':'Резервной копии нет'):detail,color))}
     </Group>
    </>}
    {page==='account'&&<>

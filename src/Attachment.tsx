@@ -5,6 +5,7 @@ import type {MatrixClient,MatrixEvent} from 'matrix-js-sdk';
 import {decryptAttachment} from 'matrix-encrypt-attachment';
 import {Icon} from './Icon';
 import {formatDuration,voiceDetails,waveformBars} from './voice';
+import {measureSticker,type StickerBounds} from './stickerBounds';
 
 const imageType=/^image\/(avif|gif|jpeg|png|webp)$/i;
 const videoType=/^video\/(mp4|webm)$/i;
@@ -22,6 +23,11 @@ export const stickerPackField='ru.mangokokos.larpgram.pack';
 export function isSticker(event:MatrixEvent){
   const {msgtype}=event.getContent();
   return event.getType()==='m.sticker'||msgtype==='m.sticker'||msgtype==='org.matrix.msc1767.sticker';
+}
+
+export function isVideoNote(event:MatrixEvent){
+  const {msgtype,filename,body}=event.getContent();
+  return msgtype==='m.video'&&String(filename??body??'').startsWith('larpgram-circle');
 }
 
 export function mediaKind(event:MatrixEvent){
@@ -74,7 +80,11 @@ export async function loadAttachment(
   return {blob:new Blob([data],{type:playable?mime:'application/octet-stream'}),playable};
 }
 
-export function Attachment({event,client,gallery=false,jump,sender,openStickerPack}:{openStickerPack?:()=>void;event:MatrixEvent;client:MatrixClient;gallery?:boolean;jump?:()=>void;sender?:string}){
+export function inlineMediaWidth(width:number,height:number){
+  if(Number.isFinite(width)&&Number.isFinite(height)&&width>0&&height>0)return Math.min(320,width,300*width/height);
+}
+
+export function Attachment({event,client,gallery=false,jump,sender,openStickerPack,onInlineWidth}:{openStickerPack?:()=>void;event:MatrixEvent;client:MatrixClient;gallery?:boolean;jump?:()=>void;sender?:string;onInlineWidth?:(width:number)=>void}){
   const music=useContext(MusicContext);
   const content=event.getContent();
   const sticker=isSticker(event);
@@ -84,13 +94,15 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
   const [requested,setRequested]=useState(false);
   const [placeholder,setPlaceholder]=useState<HTMLDivElement|null>(null);
   const [attempt,setAttempt]=useState(0);
-  const [result,setResult]=useState<{mxc:string;url?:string;error?:boolean;playable?:boolean}|null>(null);
+  const [result,setResult]=useState<{mxc:string;url?:string;error?:boolean;playable?:boolean;stickerBounds?:StickerBounds}|null>(null);
   const [unsupported,setUnsupported]=useState(false);
   const [preview,setPreview]=useState(false);
   const [inlineWidth,setInlineWidth]=useState<{url:string;width:number}>();
+  const [stickerSize,setStickerSize]=useState<{url:string;width:number;height:number}>();
   const [dialog,setDialog]=useState<HTMLDialogElement|null>(null);
   const viewerTrigger=useRef<HTMLElement|null>(null);
   const audio=useRef<HTMLAudioElement>(null);
+  const videoNote=useRef<HTMLVideoElement>(null);
   const playOnLoad=useRef(false);
   const [playing,setPlaying]=useState(false);
   const [playError,setPlayError]=useState(false);
@@ -115,15 +127,19 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
         objectUrl=URL.createObjectURL(blob);
         setUnsupported(false);
         setResult({mxc,url:objectUrl,playable});
+        if(sticker&&playable){
+          const stickerBounds=await measureSticker(blob,signal.signal);
+          if(stickerBounds&&!signal.signal.aborted)setResult({mxc,url:objectUrl,playable,stickerBounds});
+        }
       }catch{if(!signal.signal.aborted)setResult({mxc,error:true})}
     })();
     return ()=>{signal.abort();if(objectUrl)URL.revokeObjectURL(objectUrl)};
-  },[mxc,requested,attempt,kind,token,content]);
+  },[mxc,requested,attempt,kind,token,content,sticker]);
   if(!kind)return null;
   const state=result?.mxc===mxc?result:null;
   const url=state?.url;
   const title=String(content.filename??content.body??'Вложение');
-  const circle=kind==='video'&&title.startsWith('larpgram-circle');
+  const circle=kind==='video'&&isVideoNote(event);
   const playable=url&&state?.playable&&!unsupported;
   const dimensions=Number(content.info?.w)>0&&Number(content.info?.h)>0?{width:Number(content.info.w),height:Number(content.info.h)}:undefined;
   const voice=kind==='audio'?voiceInfo(content):null;
@@ -144,11 +160,15 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
   const tile=gallery&&!circle&&(kind==='image'||kind==='video');
   const inlineStyle=inlineWidth&&inlineWidth.url===url?{'--inline-media-width':inlineWidth.width+'px'} as CSSProperties:undefined;
   const sizeInline=(width:number,height:number)=>{
-    if(url&&width>0&&height>0)setInlineWidth({url,width:Math.min(320,width,300*width/height)});
+    const size=inlineMediaWidth(width,height);
+    if(!url||size===undefined)return;
+    if(onInlineWidth)onInlineWidth(size);
+    else setInlineWidth({url,width:size});
   };
   const retry=()=>{playOnLoad.current=false;setResult(null);setUnsupported(false);setAttempt(value=>value+1)};
   const open=(event:{currentTarget:HTMLElement})=>{
     viewerTrigger.current=event.currentTarget;
+    videoNote.current?.pause();
     if(state?.error)retry();else setRequested(true);
     setPreview(true);
   };
@@ -197,11 +217,28 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
     }}>{speed}×</button>}
     <IconButton icon="overflow" className="track-actions" type="button" title="Действия с аудио" label="Действия с аудио" onClick={open}/>
   </div>:null;
-  const stickerImage=playable?<img src={url} alt={openStickerPack?'':title} {...dimensions} onError={()=>setUnsupported(true)}/>:null;
-  if(sticker)return <div ref={setPlaceholder} className="sticker-content" aria-busy={requested&&!state}>
-    {stickerImage?(openStickerPack?<button className="sticker-trigger" type="button" aria-label="Открыть набор стикеров" onClick={openStickerPack}>{stickerImage}</button>:stickerImage):
-     state?.error||unsupported?<IconButton icon="retry" type="button" label="Повторить загрузку стикера" onClick={retry}/>:<span role="status" className="sr-only">Загрузка стикера</span>}
-  </div>;
+  if(sticker){
+    const crop=state?.stickerBounds;
+    const frame=crop??(stickerSize?.url===url?stickerSize:undefined)??dimensions;
+    const stickerStyle=frame?{
+      aspectRatio:`${frame.width} / ${frame.height}`,
+      width:`calc(var(--sticker-size) * ${Math.min(1,frame.width/frame.height)})`,
+    }:undefined;
+    const croppedImageStyle=crop?{
+      width:`${100*crop.sourceWidth/crop.width}%`,
+      height:`${100*crop.sourceHeight/crop.height}%`,
+      left:`${-100*crop.x/crop.width}%`,
+      top:`${-100*crop.y/crop.height}%`,
+    }:undefined;
+    const stickerImage=playable?<img style={croppedImageStyle} src={url} alt={openStickerPack?'':title} onLoad={event=>{
+      const {naturalWidth:width,naturalHeight:height}=event.currentTarget;
+      if(url&&width>0&&height>0)setStickerSize({url,width,height});
+    }} onError={()=>setUnsupported(true)}/>:null;
+    return <div ref={setPlaceholder} className="sticker-content" style={stickerStyle} aria-busy={requested&&!state}>
+      {stickerImage?(openStickerPack?<button className="sticker-trigger" type="button" aria-label="Открыть набор стикеров" onClick={openStickerPack}>{stickerImage}</button>:stickerImage):
+       state?.error||unsupported?<IconButton icon="retry" type="button" label="Повторить загрузку стикера" onClick={retry}/>:<span role="status" className="sr-only">Загрузка стикера</span>}
+    </div>;
+  }
   return <div ref={setPlaceholder} className="event-attachment" data-tile={tile} data-circle={circle}>
     {tile?<button type="button" className="media-tile" aria-label={`Открыть: ${title}`} onClick={open} aria-busy={requested&&!state}>
       {playable&&kind==='image'?<img src={url} alt="" loading="lazy" onError={()=>setUnsupported(true)}/>:
@@ -212,8 +249,20 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
       <span className="circle-thumb">{playable?<video src={url+'#t=0.1'} muted playsInline preload="metadata" aria-hidden="true"/>:<Icon name={state?.error?'retry':'videoNote'}/>}</span>
       <span><strong>{sender}</strong><small>Видеосообщение · {date}{Number(content.info?.duration)>0&&' · '+formatDuration(Number(content.info.duration))}</small></span>
     </button>:audioControls??(playable&&kind==='image'?<button type="button" className="image-trigger" style={inlineStyle} onClick={open} aria-label="Открыть изображение"><img className="message-image" src={url} alt={title} loading="lazy" {...dimensions} onLoad={event=>{const {naturalWidth,naturalHeight}=event.currentTarget;sizeInline(naturalWidth,naturalHeight)}} onError={()=>setUnsupported(true)}/></button>:
-      playable&&kind==='video'?<div className="video-player" style={circle?undefined:inlineStyle}><video className={circle?'message-video circle-video':'message-video'} controls playsInline preload="auto" src={url+'#t=0.1'} onLoadedMetadata={event=>sizeInline(event.currentTarget.videoWidth,event.currentTarget.videoHeight)} onError={()=>setUnsupported(true)}/><IconButton icon="maximize" type="button" title="Открыть видео" label="Открыть видео" onClick={open}/></div>:
-      <button type="button" className="attachment-file" onClick={event=>{if(!url&&kind!=='file'){if(state?.error)retry();else setRequested(true)}else open(event)}}>
+      playable&&circle?<><div className="video-player circle-player" data-playing={playing}>
+        <video ref={videoNote} className="message-video circle-video" playsInline preload="auto" src={url+'#t=0.1'}
+          onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)} onError={()=>{setPlaying(false);setUnsupported(true)}}/>
+        <button type="button" className="circle-play" aria-label={playing?'Пауза':'Воспроизвести видеосообщение'} onClick={()=>{
+          const video=videoNote.current;
+          if(!video)return;
+          if(video.paused){
+            setPlayError(false);
+            void video.play().catch((error:DOMException)=>{if(video.isConnected&&error.name!=='AbortError')setPlayError(true)});
+          }else video.pause();
+        }}><span><Icon name={playing?'pause':'play'} size={22}/></span></button>
+      </div>{playError&&<small role="alert">Не удалось воспроизвести видеосообщение</small>}</>:
+      playable&&kind==='video'?<div className="video-player" style={inlineStyle}><video className="message-video" controls playsInline preload="auto" src={url+'#t=0.1'} onLoadedMetadata={event=>sizeInline(event.currentTarget.videoWidth,event.currentTarget.videoHeight)} onError={()=>setUnsupported(true)}/><IconButton icon="maximize" type="button" title="Открыть видео" label="Открыть видео" onClick={open}/></div>:
+      <button type="button" className={circle?'attachment-file circle-placeholder':'attachment-file'} onClick={event=>{if(!url&&kind!=='file'){if(state?.error)retry();else setRequested(true)}else open(event)}}>
         <Icon name={state?.error?'retry':kind==='audio'?'music':kind==='video'?'camera':kind==='image'?'image':'file'}/>
         <span><strong>{voice?(gallery?sender:'Голосовое сообщение'):circle?'Видеосообщение':title}</strong>
         <small role={state?.error?'alert':requested&&!state?'status':undefined}>{state?.error?'Недоступно · повторить':requested&&!state?'Загрузка…':url?'Открыть файл':voice&&gallery?date:undefined}</small></span>

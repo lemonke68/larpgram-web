@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,type ReactNode,type PointerEvent} from 'react';
 import {createPortal} from 'react-dom';
 
-export type ActionAnchor={trigger:HTMLElement;x:number;y:number};
+export type ActionAnchor={trigger:HTMLElement;x:number;y:number;align?:'end'};
 
 export function contextKey(event:{key:string;shiftKey:boolean}){
  return event.key==='ContextMenu'||event.shiftKey&&event.key==='F10';
@@ -41,7 +41,8 @@ export function ContextActions({anchor,close,label,children}:{anchor:ActionAncho
  useLayoutEffect(()=>{
   const element=panel.current!;
   const position=()=>{
-   element.style.left=Math.max(8,Math.min(anchor.x,innerWidth-element.offsetWidth-8))+'px';
+   const left=anchor.align==='end'?anchor.x-element.offsetWidth:anchor.x;
+   element.style.left=Math.max(8,Math.min(left,innerWidth-element.offsetWidth-8))+'px';
    element.style.top=Math.max(8,Math.min(anchor.y,innerHeight-element.offsetHeight-8))+'px';
   };
   position();
@@ -51,7 +52,10 @@ export function ContextActions({anchor,close,label,children}:{anchor:ActionAncho
   return ()=>observer.disconnect();
  },[anchor]);
  useEffect(()=>{
-  const outside=(event:globalThis.PointerEvent)=>{if(event.target instanceof Node&&!panel.current?.contains(event.target))close()};
+  const outside=(event:globalThis.PointerEvent)=>{
+   if(event.target instanceof Node&&!panel.current?.contains(event.target)&&
+    !(anchor.trigger.getAttribute('aria-expanded')==='true'&&anchor.trigger.contains(event.target)))close();
+  };
   const layout=()=>{close();anchor.trigger.focus({preventScroll:true})};
   document.addEventListener('pointerdown',outside);
   const timeline=anchor.trigger.closest('.timeline');

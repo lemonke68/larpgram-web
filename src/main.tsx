@@ -8,17 +8,19 @@ import {api,login,start,recover,logout,savedSession,waitForInitialSync,type Sess
 import './style.css';
 import {Icon} from './Icon';
 import {ContextActions,contextKey,useLongPress,type ActionAnchor} from './ContextActions';
-import {messageLinks,profileMediaKind} from './profileMedia';
+import {messageLinks} from './profileMedia';
 import {VideoNote} from './VideoNote';
 import {Avatar,AvatarProvider} from './Avatar';
-import {Attachment,isSticker,mediaKind,stickerPackField} from './Attachment';
+import {Attachment,isSticker,isVideoNote,mediaKind,stickerPackField} from './Attachment';
 import {ConversationDetails,type DetailsTarget} from './ConversationDetails';
-import {directPeers,isBroadcastRoom,memberCountLabel,roomPresentation,userHandle,userPresentation} from './roomPresentation';
+import {directPeers,isBroadcastRoom,memberCountLabel,roomPresentation,userPresentation} from './roomPresentation';
+import {ContactActivity,useContactActivity} from './ContactActivity';
+import {VisualMessage} from './VisualMessage';
 import {AccountForm} from './AccountForm';
 import {UserDirectory} from './UserDirectory';
 import {ProfileWorkspace} from './ProfileWorkspace';
 import {useProfileNavigation} from './ProfileNavigation';
-import {Button,IconButton,PasswordInput} from './Controls';
+import {Button,Confirm,IconButton,PasswordInput} from './Controls';
 import {albumPart} from './albums';
 import {ComposerMedia} from './ComposerMedia';
 import {PendingAttachments,type PendingFile} from './PendingAttachments';
@@ -38,6 +40,12 @@ const quickReactions=['👍','❤️','🔥','😂','👏','😢'];
 const moreReactions=[...quickReactions,'👎','🎉','😍','🤔','😮','🙏','💯','🤝','👀','💜'];
 const messageDay = new Intl.DateTimeFormat('ru', {dateStyle:'long'});
 const messageTime = new Intl.DateTimeFormat('ru', {hour:'2-digit',minute:'2-digit'});
+const previewDate = new Intl.DateTimeFormat('ru', {day:'numeric',month:'short'});
+
+function roomTime(timestamp:number){
+ const date=new Date(timestamp);
+ return date.toDateString()===new Date().toDateString()?messageTime.format(date):previewDate.format(date);
+}
 
 function isMessage(event:sdk.MatrixEvent){
  return event.getRelation()?.rel_type!==sdk.RelationType.Replace&&(event.getType()===sdk.EventType.RoomMessage||event.getType()==='m.sticker'||event.isDecryptionFailure());
@@ -48,8 +56,12 @@ function messageBody(event:sdk.MatrixEvent):string{
  if(event.isRedacted())return 'Сообщение удалено';
  const body=event.getContent().body;
  if(typeof body!=='string')return 'Вложение';
- if(event.getContent().msgtype==='m.video'&&String(event.getContent().filename??body).startsWith('larpgram-circle'))return 'Видеосообщение';
+ if(isVideoNote(event))return 'Видеосообщение';
  return event.replyEventId ? body.replace(/^(?:> [^\n]*\n)+\n/,'') : body;
+}
+
+function isVisualAttachment(event:sdk.MatrixEvent,kind=mediaKind(event)){
+ return (kind==='image'||kind==='video')&&!isSticker(event)&&!isVideoNote(event);
 }
 
 function roomPreview(room:sdk.Room,direct:boolean){
@@ -71,18 +83,23 @@ function roomPreview(room:sdk.Room,direct:boolean){
 type MessageAction = 'edit'|'delete'|'forward';
 type TimelineAction = MessageAction|'pin'|'copy';
 
-function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,onStickerPack,onRetry,busy,searchOpen,setSearchOpen,onProfile,jumpRequest}:{
- room:sdk.Room|null; client:sdk.MatrixClient|null; userId:string; status:string; visible:boolean; onStickerPack:(event:sdk.MatrixEvent)=>void;
+function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerPack,onRetry,busy,searchOpen,setSearchOpen,closeSearch,onProfile,jumpRequest}:{
+ room:sdk.Room|null; client:sdk.MatrixClient|null; userId:string; status:string; onStickerPack:(event:sdk.MatrixEvent)=>void;
  onReply:(event:sdk.MatrixEvent)=>void; onAction:(kind:TimelineAction,event:sdk.MatrixEvent)=>void;
- onReact:(id:string,key:string,ownReaction?:string)=>void; onRetry:(event:sdk.MatrixEvent)=>void; busy:boolean; searchOpen:boolean; setSearchOpen:(open:boolean)=>void; onProfile:(id:string,trigger:HTMLElement)=>void; jumpRequest:{id:string}|null;
+ onReact:(id:string,key:string,ownReaction?:string)=>void; onRetry:(event:sdk.MatrixEvent)=>void; busy:boolean; searchOpen:boolean; setSearchOpen:(open:boolean)=>void; closeSearch:()=>void; onProfile:(id:string,trigger:HTMLElement)=>void; jumpRequest:{id:string}|null;
 }){
  const scroll = useRef<HTMLDivElement>(null);
  const followLatest = useRef(true);
+ const latestScrollTop = useRef(0);
+ function scrollToLatest(viewport:HTMLDivElement){
+  viewport.scrollTop=viewport.scrollHeight;
+  latestScrollTop.current=viewport.scrollTop;
+ }
  useEffect(()=>{
   const viewport=scroll.current;
   const list=viewport?.firstElementChild;
   if(!viewport||!list)return;
-  const observer=new ResizeObserver(()=>{if(followLatest.current&&viewport.clientHeight)viewport.scrollTop=viewport.scrollHeight});
+  const observer=new ResizeObserver(()=>{if(followLatest.current&&viewport.clientHeight)scrollToLatest(viewport)});
   observer.observe(list);observer.observe(viewport);
   return ()=>observer.disconnect();
  },[]);
@@ -98,7 +115,7 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
  if(room&&!initialRead.current)initialRead.current={id:room.getEventReadUpTo(userId)};
 
  const [search,setSearch] = useState('');
- const [selected,setSelected] = useState<{id:string}|null>(null);
+ const [selected,setSelected] = useState<{id:string;focus?:boolean}|null>(null);
  const [openMenu,setOpenMenu]=useState<(ActionAnchor&{id:string})|null>(null);
  const longPress=useLongPress();
  const [expandedReactions,setExpandedReactions]=useState(false);
@@ -139,7 +156,7 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
 
  useLayoutEffect(()=>{
   const list=scroll.current;
-  if(!list||!visible)return;
+  if(!list?.clientHeight)return;
   if(anchor.current&&!pending.current){
    const {id,offset}=anchor.current;
    const message=Array.from(list.querySelectorAll<HTMLElement>('[data-event-id]'))
@@ -147,23 +164,24 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
    if(message)list.scrollTop+=message.getBoundingClientRect().top-list.getBoundingClientRect().top-offset;
    anchor.current=null;
   }else if(followLatest.current){
-   list.scrollTop=list.scrollHeight;
+   scrollToLatest(list);
    setAtLatest(true);
   }
- },[latest,limit,visible]);
+ },[latest,limit]);
 
  useLayoutEffect(()=>{
   const list=scroll.current;
-  if(!visible||!selected||!list)return;
+  if(!selected||!list?.clientHeight)return;
   const target=Array.from(list.querySelectorAll<HTMLElement>('[data-event-id]'))
    .find(element=>element.dataset.eventId===selected.id);
   if(!target)return;
   const offset=target.getBoundingClientRect().top-list.getBoundingClientRect().top;
   list.scrollTop+=offset-(list.clientHeight-target.offsetHeight)/2;
+  if(selected.focus)(target.hasAttribute('tabindex')?target:list).focus({preventScroll:true});
   const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<72;
   followLatest.current=nearBottom;
   setAtLatest(nearBottom);
- },[selected,visible]);
+ },[selected]);
 
  async function jumpById(id:string){
   const loaded=byId.get(id);
@@ -197,7 +215,7 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
   void jumpById(jumpRequest.id);
  },[jumpRequest]);
 
- function jumpTo(event:sdk.MatrixEvent){
+ function jumpTo(event:sdk.MatrixEvent,focus=false){
   const id=event.getId();
   if(!id)return;
   jumpSequence.current++;
@@ -205,7 +223,7 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
   anchor.current=null;
   followLatest.current=false;
   setLimit(current=>Math.max(current,messages.length-messages.indexOf(event)));
-  setSelected({id});
+  setSelected({id,focus});
   setSearchOpen(false);
  }
 
@@ -215,13 +233,14 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
   pending.current=true;
   setLoading(true);
   setLoadError(false);
-  const top=list.getBoundingClientRect().top;
-  const firstVisible=Array.from(list.querySelectorAll<HTMLElement>('[data-event-id]'))
-   .find(element=>element.getBoundingClientRect().bottom>top);
-  if(firstVisible?.dataset.eventId){
-   anchor.current={id:firstVisible.dataset.eventId,offset:firstVisible.getBoundingClientRect().top-top};
+  if(!followLatest.current){
+   const top=list.getBoundingClientRect().top;
+   const firstVisible=Array.from(list.querySelectorAll<HTMLElement>('[data-event-id]'))
+    .find(element=>element.getBoundingClientRect().bottom>top);
+   if(firstVisible?.dataset.eventId){
+    anchor.current={id:firstVisible.dataset.eventId,offset:firstVisible.getBoundingClientRect().top-top};
+   }
   }
-  followLatest.current=false;
   try{
    if(messages.length<=limit&&canFetch){
     if(context)await client.paginateEventTimeline(context,{backwards:true,limit:50});
@@ -246,7 +265,7 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
  // A short timeline may have no scrollbar. Keep filling it until it can scroll.
  useEffect(()=>{
   const list=scroll.current;
-  if(visible&&list&&list.clientHeight>0&&list.scrollTop<=80&&!loadError){
+  if(list?.clientHeight&&list.scrollTop<=80&&!loadError){
    void loadEarlier();
   }
  });
@@ -262,7 +281,7 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
    jumpSequence.current++;
    setJumping(false);setJumpError(false);
    if(context){setContext(null);setLimit(100)}
-   list.scrollTop=list.scrollHeight;
+   scrollToLatest(list);
    setAtLatest(true);
   }}><Icon name="down"/></button>
  </div>}
@@ -276,14 +295,18 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
  </div>}
  {jumping&&<small className="jump-status" role="status">Открываем сообщение…</small>}
  {jumpError&&<small className="jump-status" role="alert">Не удалось открыть сообщение</small>}
- {searchOpen&&<section className="chat-search glass" aria-label="Поиск по загруженной истории">
-  <input autoFocus type="search" aria-label="Поиск по загруженной истории" placeholder="Поиск по загруженной истории"
-   value={search} onChange={event=>setSearch(event.target.value)}
-   onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();setSearchOpen(false);document.querySelector<HTMLButtonElement>('[aria-label="Поиск в чате"]')?.focus()}}}/>
+ {searchOpen&&<section id="chat-search" className="chat-search" aria-label="Поиск по загруженной истории"
+  onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();closeSearch()}}}>
+  <div className="chat-search-field">
+   <Icon name="search" size={18}/>
+   <input autoFocus type="search" aria-label="Поиск по загруженной истории" placeholder="Поиск по загруженной истории"
+    value={search} onChange={event=>setSearch(event.target.value)}/>
+   <Button variant="plain" className="chat-search-close" aria-label="Закрыть поиск" onClick={closeSearch}>Закрыть</Button>
+  </div>
   {query&&<div className="chat-search-results">
    {matches.length>100&&<small>Показаны 100 последних совпадений из {matches.length}</small>}
    {matches.length===0&&<p role="status">В загруженной истории совпадений нет</p>}
-   {matches.slice(0,100).map(event=><button type="button" key={event.getId()} className="search-hit" onClick={()=>jumpTo(event)}>
+   {matches.slice(0,100).map(event=><button type="button" key={event.getId()} className="search-hit" onClick={()=>jumpTo(event,true)}>
     {client&&event.getSender()&&<Avatar {...userPresentation(client,room,event.getSender()!)}/>}
     <span className="search-hit-body"><span>{messageBody(event)}</span>
     <small>{messageDay.format(event.getTs())} · {messageTime.format(event.getTs())}</small></span>
@@ -294,6 +317,8 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
   longPress.cancel();
   const {scrollTop,scrollHeight,clientHeight}=event.currentTarget;
   if(clientHeight===0)return;
+  // An image can change the scroll height before a programmatic scroll event arrives.
+  if(followLatest.current&&scrollTop===latestScrollTop.current)return;
   followLatest.current=scrollHeight-scrollTop-clientHeight<72;
   setAtLatest(followLatest.current);
   if(scrollTop<=80&&!loadError)void loadEarlier();
@@ -306,7 +331,10 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
    <button type="button" onClick={loadEarlier}>Повторить</button>
   </>}
  </div>}
- {events.length===0&&<p className="empty-chat" role="status">{room?(hasEarlier?'В загруженной истории нет сообщений':'В чате пока нет сообщений'):client?'Выберите чат':status}</p>}
+ {events.length===0&&<div className="empty-chat" role="status">
+  <span className="empty-chat-icon"><Icon name={room?'chat':'chatBrand'} size={30}/></span>
+  <p>{room?(hasEarlier?'В загруженной истории нет сообщений':'В чате пока нет сообщений'):client?'Выберите чат':status}</p>
+ </div>}
  {client&&events.map((event,index)=>{
   const sender=event.getSender();
   const own=sender===userId;
@@ -319,7 +347,8 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
   const id=event.getId();
   const attachmentKind=mediaKind(event);
   const sticker=isSticker(event)&&!event.isRedacted();
-  const canAct=room?.getMyMembership()==='join'&&!!id&&!event.status&&!event.isRedacted()&&!event.isDecryptionFailure();
+  const canActOn=(target:sdk.MatrixEvent)=>room?.getMyMembership()==='join'&&!target.status&&!target.isRedacted()&&!target.isDecryptionFailure();
+  const canAct=!!id&&canActOn(event);
   const isText=content.msgtype===sdk.MsgType.Text;
   const reactions=id ? room?.getUnfilteredTimelineSet().relations
    .getChildEventsForEvent(id,sdk.RelationType.Annotation,sdk.EventType.Reaction)?.getRelations() ?? [] : [];
@@ -327,28 +356,55 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
   const albumItems=albumRuns.get(event);
   const paired=!!albumItems;
   const albumLead=albumItems?.[0]===event;
+  const circle=attachmentKind==='video'&&isVideoNote(event);
+  const visualAlbum=!!albumItems?.every(item=>isVisualAttachment(item));
+  const albumTail=visualAlbum&&!albumLead;
+  const visual=visualAlbum&&albumLead||!paired&&isVisualAttachment(event,attachmentKind);
   const original=event.replyEventId ? byId.get(event.replyEventId)??room?.findEventById(event.replyEventId) : undefined;
   const originalSender=original?.getSender();
-  const read=own&&id&&!event.status&&room?.getJoinedMembers().some(person=>person.userId!==userId&&room.hasUserReadEvent(person.userId,id));
+  const stampEvent=visualAlbum&&albumLead?albumItems?.at(-1)??event:event;
+  const stampId=stampEvent.getId();
+  const sent=own&&(visualAlbum?albumItems?.every(item=>!item.status):!event.status);
+  const read=sent&&stampId&&room?.getJoinedMembers().some(person=>person.userId!==userId&&room.hasUserReadEvent(person.userId,stampId));
   const canDelete=room?.currentState.maySendRedactionForEvent(event,userId);
   const canPin=room?.currentState.maySendStateEvent(sdk.EventType.RoomPinnedEvents,userId);
   const showReactionAvatars=!!room&&!broadcast&&(privateChat||reactions.length<=3);
   const reactionKeys=[...new Set(reactions.map(reaction=>reaction.getRelation()?.key).filter((key):key is string=>typeof key==='string'))];
   const canReply=room?.currentState.maySendEvent(sdk.EventType.RoomMessage,userId);
   const canReact=room?.currentState.maySendEvent(sdk.EventType.Reaction,userId);
-  const openActions=(anchor:ActionAnchor)=>{if(id){setExpandedReactions(false);setOpenMenu({...anchor,id})}};
+  const openActions=(anchor:ActionAnchor,targetId=id)=>{if(targetId){setExpandedReactions(false);setOpenMenu({...anchor,id:targetId})}};
+  const actionButton=(targetId:string,label:string,className:string)=><IconButton className={className} icon="overflow" label={label} size={18}
+    aria-expanded={openMenu?.id===targetId} onClick={event=>{
+     if(openMenu?.id===targetId){setOpenMenu(null);return}
+     const trigger=event.currentTarget,rect=trigger.getBoundingClientRect();
+     openActions({trigger,x:rect.left,y:rect.bottom+4},targetId);
+    }}/>;
   const selectedText=()=>!!window.getSelection()?.toString();
   const plainBody=messageBody(event);
-  const links=isText?messageLinks(event):[];
+  const comparableBody=visual?plainBody:content.body;
+  const showBody=!sticker&&(!attachmentKind||!!content.filename&&comparableBody!==content.filename)&&
+   (!album||!String(comparableBody).startsWith('larpgram-album-'))&&(!visual||typeof content.body==='string'&&!!plainBody.trim());
+  const links=showBody&&(isText||visual)?messageLinks(event):[];
+  const author=!own&&!grouped&&name&&!privateChat?<strong className="message-sender">{name}</strong>:null;
+  const quote=event.replyEventId&&!event.isRedacted()?<button type="button" className="message-quote" onClick={()=>void jumpById(event.replyEventId!)}>
+   {originalSender&&<strong>{room?.getMember(originalSender)?.name??originalSender}</strong>}
+   <span>{original?messageBody(original):'Перейти к исходному сообщению'}</span>
+  </button>:null;
+  const body=showBody?<p>{links.length?plainBody.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,index)=>{
+   const url=links.find(link=>part.startsWith(link)&&part.replace(/[),.!?;\]]+$/,'')===link);
+   return url?<React.Fragment key={index}><a href={url} target="_blank" rel="noreferrer">{url}</a>{part.slice(url.length)}</React.Fragment>:part;
+  }):plainBody}</p>:null;
+  const stamp=<small className="message-stamp" data-edited={!!event.replacingEventId()}>{event.replacingEventId()&&'изменено · '}{messageTime.format(stampEvent.getTs())}{sent&&<span aria-label={read?'Прочитано':'Отправлено'} title={read?'Прочитано':'Отправлено'}> <Icon name={read?'checks':'check'}/></span>}</small>;
+  const emptyAlbumTail=albumTail&&!author&&!quote&&!body&&!reactionKeys.length&&!event.status;
   return <React.Fragment key={event.getId()}>
    {(!previous||messageDay.format(previous.getTs())!==day)&&<div className="message-day">{day}</div>}
    {event===firstUnread&&<div className="message-day unread-divider">Непрочитанные</div>}
-   <div className={own?'message-row mine':'message-row'} data-grouped={grouped} data-album={paired?album?.id:undefined}>
+   <div className={own?'message-row mine':'message-row'} hidden={emptyAlbumTail} data-grouped={grouped} data-album={paired?album?.id:undefined}>
     {!own&&sender&&(grouped?<span className="avatar-space" aria-hidden="true"/>:
      <button className="sender-avatar" type="button" aria-label={`Профиль ${name}`} onClick={event=>onProfile(sender,event.currentTarget)}>
       <Avatar {...userPresentation(client,room,sender)}/>
      </button>)}
-   <article data-event-id={event.getId()} data-search-target={selected?.id===event.getId()&&!!selected} className={own?'own':''} data-sticker={sticker} data-gif={profileMediaKind(event)==='gif'} data-text={isText&&!attachmentKind} data-album-part={paired&&!albumLead}
+   <article data-event-id={albumTail?undefined:id} data-search-target={!albumTail&&!!selected&&selected.id===id} className={own?'own':''} data-sticker={sticker} data-circle={circle} data-visual-media={visual} data-text={isText&&!attachmentKind} data-album-part={paired&&!albumLead}
     tabIndex={canAct?0:undefined} aria-keyshortcuts={canAct?'ContextMenu Shift+F10':undefined}
     onKeyDown={key=>{
      if(canAct&&contextKey(key)&&!key.defaultPrevented&&!(key.target instanceof Element&&key.target.closest('a,input,textarea,select,audio,video'))){
@@ -367,20 +423,16 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
     onDoubleClick={click=>{
      if(!click.defaultPrevented&&canAct&&canReply&&!busy&&!selectedText()&&click.target instanceof Element&&!click.target.closest('p,button,a,.event-attachment,.message-sender'))onReply(event);
     }}>
-    {!own&&!grouped&&name&&!privateChat&&<strong className="message-sender">{name}</strong>}
-    {event.replyEventId&&!event.isRedacted()&&<button type="button" className="message-quote" onClick={()=>void jumpById(event.replyEventId!)}>
-     {originalSender&&<strong>{room?.getMember(originalSender)?.name??originalSender}</strong>}
-     <span>{original?messageBody(original):'Перейти к исходному сообщению'}</span>
-    </button>}
-    {!sticker&&(!attachmentKind||content.filename&&content.body!==content.filename)&&(!album||!String(content.body).startsWith('larpgram-album-'))&&<p>
-     {links.length?plainBody.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,index)=>{
-      const url=links.find(link=>part.startsWith(link)&&part.replace(/[),.!?;\]]+$/,'')===link);
-      return url?<React.Fragment key={index}><a href={url} target="_blank" rel="noreferrer">{url}</a>{part.slice(url.length)}</React.Fragment>:part;
-     }):plainBody}
-    </p>}
-    {albumLead?<div className="album-grid">{albumItems!.map(item=><Attachment key={item.getId()} event={item} client={client}/>)}</div>:
-     !paired&&attachmentKind&&<Attachment event={event} client={client} openStickerPack={sticker?()=>onStickerPack(event):undefined}/>}
-    <div className="message-meta">
+    {visual?<VisualMessage client={client} items={albumLead?albumItems!:[event]} header={author||quote?<>{author}{quote}</>:null}
+     caption={body} stamp={stamp} selectedId={selected?.id} albumActions={(item,itemIndex)=>{
+      const itemId=item.getId();
+      return itemId&&canActOn(item)?actionButton(itemId,`Действия с вложением ${itemIndex+1}`,'album-item-actions'):null;
+     }}/>:<>
+     {author}{quote}{body}
+     {albumLead?<div className="album-grid">{albumItems!.map(item=><Attachment key={item.getId()} event={item} client={client}/>)}</div>:
+      !paired&&attachmentKind&&<Attachment event={event} client={client} openStickerPack={sticker?()=>onStickerPack(event):undefined}/>}
+    </>}
+    <div className="message-meta" data-hide-empty={visual||albumTail}>
      <div className="message-meta-actions">
      {canAct&&id&&(()=>{
       function react(key:string){
@@ -415,8 +467,9 @@ function Timeline({room,client,userId,status,visible,onReply,onAction,onReact,on
      {event.status===sdk.EventStatus.NOT_SENT&&<button type="button" disabled={busy} onClick={()=>onRetry(event)}>Повторить отправку</button>}
      {event.isSending()&&event.status!==sdk.EventStatus.NOT_SENT&&<small><Icon name="time" size={14}/> Отправляется…</small>}
      </div>
-     <small className="message-stamp" data-edited={!!event.replacingEventId()}>{event.replacingEventId()&&'изменено · '}{messageTime.format(event.getTs())}{own&&!event.status&&<span aria-label={read?'Прочитано':'Отправлено'} title={read?'Прочитано':'Отправлено'}> <Icon name={read?'checks':'check'}/></span>}</small>
+     {!visual&&!albumTail&&stamp}
     </div>
+   {canAct&&id&&!albumTail&&actionButton(id,'Действия с сообщением','message-more')}
    </article>
    </div>
   </React.Fragment>;
@@ -456,7 +509,14 @@ function App(){
  const [roomDetails,setRoomDetails]=useState<DetailsTarget|null>(null);
  const detailsTrigger=useRef<HTMLElement|null>(null);
  const headerIdentity=useRef<HTMLButtonElement>(null);
+ const backToChats=useRef<HTMLButtonElement>(null);
+ const chatSearchToggle=useRef<HTMLButtonElement>(null);
+ const railSearch=useRef<HTMLInputElement>(null);
  const [jumpRequest,setJumpRequest]=useState<{id:string}|null>(null);
+ function closeSearch(){
+  setSearchOpen(false);
+  chatSearchToggle.current?.focus({preventScroll:true});
+ }
  function openDetails(target:DetailsTarget,trigger?:HTMLElement){
   if(trigger)detailsTrigger.current=trigger;
   setRoomDetails(target);
@@ -470,7 +530,8 @@ function App(){
  }
  const [query,setQuery]=useState('');
  const [folder,setFolder]=useState('');
- const [roomMenu,setRoomMenu]=useState<(ActionAnchor&{id:string})|null>(null);
+ const [roomMenu,setRoomMenu]=useState<(ActionAnchor&{id:string;fromHeader?:true})|null>(null);
+ const [blockUser,setBlockUser]=useState<string|null>(null);
  const [ownProfile,setOwnProfile]=useState<{name?:string;mxc?:string}>({});
  const [wallpaper,setWallpaper]=useState(()=>{try{return localStorage.getItem('larpgram-wallpaper')!=='plain'}catch{return true}});
  useEffect(()=>{try{localStorage.setItem('larpgram-wallpaper',wallpaper?'dots':'plain')}catch{}},[wallpaper]);
@@ -480,6 +541,10 @@ function App(){
  }
  function showRoomMenu(id:string,trigger:HTMLButtonElement,x:number,y:number){
   setRoomMenu({id,trigger,x,y});
+ }
+ function openBlock(userId:string){
+  setError('');
+  setBlockUser(userId);
  }
  const [inviteQuery,setInviteQuery]=useState('');
  const [replies,setReplies]=useState<Record<string,sdk.MatrixEvent|undefined>>({});
@@ -620,7 +685,9 @@ function App(){
  },[client,session]);
  const peers=directPeers(client);
  const presentation=client&&room?roomPresentation(client,room,peers):null;
+ const peerActivity=useContactActivity(client,presentation?.peer);
  function selectRoom(id:string){
+  setRoomMenu(null);
   if(id!==roomId){
    setFileDrag(false);setSearchOpen(false);setEmojiOpen(false);setSelectedSticker(undefined);setVideoRoom('');
    setRoomDetails(null);setJumpRequest(null);
@@ -628,6 +695,15 @@ function App(){
   setRoomId(id);
   if(session)try{sessionStorage.setItem('larpgram-active-room:'+session.userId,id)}catch{}
   profile.close();
+  if(id)requestAnimationFrame(()=>{
+   const back=backToChats.current;
+   if(back?.getClientRects().length)back.focus({preventScroll:true});
+  });
+ }
+ function showChats(){
+  const selected=document.querySelector<HTMLButtonElement>('.rooms [aria-current="true"]');
+  selectRoom('');
+  requestAnimationFrame(()=>(selected?.isConnected?selected:railSearch.current)?.focus({preventScroll:true}));
  }
  function openDirect(id:string){
   const direct=rooms.find(candidate=>candidate.getMyMembership()==='join'&&client&&roomPresentation(client,candidate,peers).peer===id);
@@ -658,35 +734,48 @@ function App(){
  function muted(id:string){
   return client?.getRoomPushRule('global',id)?.actions.some(action=>action==='dont_notify')??false;
  }
- function roomActions(target:sdk.Room,done?:()=>void,includeMute=true){
+ function roomActions(target:sdk.Room,peer?:string){
   return <div className="room-detail-actions">
+   {roomMenu?.fromHeader&&client&&(!isBroadcastRoom(target)||activeCall(client,target))&&<button type="button" onClick={()=>{
+    closeRoomMenu();
+    setCall({roomId:target.roomId,intent:intentFor(!!peer,true,activeCall(client,target))});
+   }}><Icon name="camera"/>Видеозвонок</button>}
    {(['m.favourite','m.lowpriority'] as const).map(tag=><button key={tag} type="button" disabled={busy} onClick={()=>void run(async()=>{
     if(target.tags[tag])await client!.deleteRoomTag(target.roomId,tag);
     else await client!.setRoomTag(target.roomId,tag,{});
-    done?.();
-   })}><Icon name={tag==='m.favourite'?'pin':'archive'}/>{tag==='m.favourite'?(target.tags[tag]?'Открепить чат':'Закрепить чат'):(target.tags[tag]?'Вернуть из архива':'В архив')}</button>)}
-   {includeMute&&<button type="button" disabled={busy} onClick={()=>void run(async()=>{
+    closeRoomMenu();
+   })}><Icon name={tag==='m.favourite'?'pin':'archiveBox'}/>{tag==='m.favourite'?(target.tags[tag]?'Открепить чат':'Закрепить чат'):(target.tags[tag]?'Вернуть из архива':'В архив')}</button>)}
+   <button type="button" disabled={busy} onClick={()=>void run(async()=>{
     await client!.setRoomMutePushRule('global',target.roomId,!muted(target.roomId));
-    refresh(current=>current+1);done?.();
-   })}><Icon name={muted(target.roomId)?'bell':'mute'}/>{muted(target.roomId)?'Включить уведомления':'Отключить уведомления'}</button>}
+    refresh(current=>current+1);closeRoomMenu();
+   })}><Icon name={muted(target.roomId)?'bell':'mute'}/>{muted(target.roomId)?'Включить уведомления':'Отключить уведомления'}</button>
+   {roomMenu?.fromHeader&&peer&&peer!==session?.userId&&<button type="button" className="danger-action" disabled={busy} onClick={()=>{
+    closeRoomMenu();
+    openBlock(peer);
+   }}><Icon name="ban"/>{client?.isUserIgnored(peer)?'Разблокировать пользователя':'Заблокировать пользователя'}</button>}
   </div>;
  }
  const menuRoom=roomMenu?client?.getRoom(roomMenu.id):null;
- return <AvatarProvider token={token}><div className={session?'app':'app signed-out'} data-theme={theme} data-wallpaper={wallpaper?'dots':'plain'} style={chatList.width===null?undefined:{'--chat-list-width':chatList.width+'px'} as React.CSSProperties}>
- {session&&spaces.length>0&&<nav className="room-folders" aria-label="Папки">
+ const menuPeer=client&&menuRoom&&roomMenu?.fromHeader?roomPresentation(client,menuRoom,peers).peer:undefined;
+ const blocked=!!blockUser&&!!client?.isUserIgnored(blockUser);
+ return <AvatarProvider token={token}><div className={session?'app':'app signed-out'} data-theme={theme} data-wallpaper={wallpaper?'dots':'plain'}
+  data-pane={view==='profile'?'profile':room?'chat':'list'} style={chatList.width===null?undefined:{'--chat-list-width':chatList.width+'px'} as React.CSSProperties}>
+ {session&&<aside id="chat-list" className="rail" aria-label={profile.page?'Личный профиль и настройки':'Список чатов'}>
+ <div className="chat-list-content" hidden={!!profile.page}>
+ <div className="rail-heading"><div className="brand"><span aria-hidden="true"><Icon name="chatBrand" size={20}/></span><strong className="rail-brand-name">larpgram</strong></div>
+ <div className="rail-tools"><IconButton icon="archiveBox" size={20} label="Архив" aria-pressed={roomFilter==='archive'} onClick={()=>setRoomFilter(current=>current==='archive'?'all':'archive')}/>
+ <IconButton icon="edit" size={20} label="Новый чат" className="new-room-button" variant="primary" disabled={!client||busy} onClick={()=>{setError('');setRoomName('');setInvitees('');setInviteQuery('');setNewRoom('direct')}}/></div></div>
+ {offline&&<small className="connection-status" role="status">Нет связи · переподключаемся</small>}
+ <div className="rail-search"><Icon name="search" size={19}/><input ref={railSearch} className="search" type="search" aria-label="Поиск чатов" placeholder="Поиск чатов" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+ {spaces.length>0&&<nav className="room-folders" aria-label="Папки">
   <button type="button" title="Все папки" aria-label="Все папки" aria-pressed={roomFilter==='all'&&!selectedSpace} onClick={()=>{setFolder('');setRoomFilter('all')}}>
-   <Icon name="chat" size={22}/><span>Все чаты</span>
+   <Icon name="chat" size={17}/><span>Все чаты</span>
   </button>
   {spaces.map(space=><button key={space.roomId} type="button" title={space.name} aria-pressed={roomFilter==='all'&&folder===space.roomId} onClick={()=>{setFolder(space.roomId);setRoomFilter('all')}}>
-   <Icon name="archive" size={22}/><span>{space.name}</span>
+   <Icon name="archive" size={17}/><span>{space.name}</span>
   </button>)}
  </nav>}
- {session&&<aside id="chat-list" className="rail" aria-label="Список чатов">
- <div className="rail-heading"><div className="brand"><span aria-hidden="true"><Icon name="chatBrand"/></span><strong className="rail-brand-name">larpgram</strong></div>
- <div className="rail-tools"><IconButton icon="archive" label="Архив" aria-pressed={roomFilter==='archive'} onClick={()=>setRoomFilter(current=>current==='archive'?'all':'archive')}/>
- <button aria-label="Новый чат" title="Новый чат" className="icon-button new-room-button" type="button" disabled={!client||busy} onClick={()=>{setError('');setRoomName('');setInvitees('');setInviteQuery('');setNewRoom('direct')}}><Icon name="plus"/></button></div></div>
- {offline&&<small className="connection-status" role="status">Нет связи · переподключаемся</small>}
- <div className="rail-search"><Icon name="search"/><input className="search" type="search" aria-label="Поиск чатов" placeholder="Поиск чатов" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+ {roomFilter==='archive'&&<h2 className="rail-section-title">Архив</h2>}
  <nav className="rooms" aria-label="Чаты">
  {visibleRooms.map(r=>{
   const unread=r.getUnreadNotificationCount();
@@ -698,21 +787,38 @@ function App(){
    onContextMenu={event=>{if(r.getMyMembership()==='join'){event.preventDefault();showRoomMenu(r.roomId,event.currentTarget,event.clientX,event.clientY)}}}
    onKeyDown={event=>{if(contextKey(event)&&r.getMyMembership()==='join'){event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();showRoomMenu(r.roomId,event.currentTarget,rect.left+32,rect.bottom)}}}>
    <Avatar {...roomPresentation(client!,r,peers).avatar}/>
-   <span className="room-info"><span className="room-title"><strong>{r.name}</strong>{r.getLastLiveEvent()&&<time>{messageTime.format(r.getLastActiveTimestamp())}</time>}</span><small className={draft?'draft-preview':undefined}>{preview}</small></span>
-   {(pinned||quiet)&&<span className="room-flags">{pinned&&<span title="Чат закреплён" role="img" aria-label="Чат закреплён"><Icon name="pin"/></span>}{quiet&&<span title="Уведомления отключены" role="img" aria-label="Уведомления отключены"><Icon name="mute"/></span>}</span>}
-   {unread>0&&<span className="unread-count" data-muted={quiet} aria-label={`Непрочитанных уведомлений: ${unread}`}>{unread>99?'99+':unread}</span>}
+   <span className="room-info">
+    <span className="room-title"><strong>{r.name}</strong>{quiet&&<span className="room-muted" title="Уведомления отключены" role="img" aria-label="Уведомления отключены"><Icon name="mute" size={13}/></span>}
+     {r.getLastLiveEvent()&&<time>{roomTime(r.getLastActiveTimestamp())}</time>}</span>
+    <span className="room-preview"><small className={draft?'draft-preview':undefined}>{preview}</small>
+     {pinned&&<span title="Чат закреплён" role="img" aria-label="Чат закреплён"><Icon name="pin" size={13}/></span>}
+     {unread>0&&<span className="unread-count" data-muted={quiet}>{unread>99?'99+':unread}</span>}
+    </span>
+   </span>
+   {unread>0&&<span className="unread-count compact-unread" data-muted={quiet} aria-hidden="true">{unread>99?'99+':unread}</span>}
   </button>;
  })}
  {visibleRooms.length===0&&<p className="empty-list" role="status">{!client||!client.isInitialSyncComplete()?'Синхронизация…':needle?'Чаты не найдены':roomFilter==='archive'?'Архив пуст':selectedSpace?'В папке нет чатов':'Чатов пока нет'}</p>}
  {client&&needle.length>=2&&<UserDirectory client={client} query={query} choose={openDirect}/>}
  </nav>
- <div className="account-bar"><button id="open-profile" className="account" type="button" aria-label="Профиль" title="Профиль" aria-current={view==='profile'} disabled={!client} onClick={()=>profile.open('profile','open-profile')}><Avatar own name={displayName} mxc={ownAvatar} identity={session.userId}/><span className="room-info"><strong>{displayName}</strong><small>Профиль</small></span></button></div>
- {roomMenu&&menuRoom&&<ContextActions anchor={roomMenu} close={()=>setRoomMenu(null)} label="Действия с чатом">{roomActions(menuRoom,closeRoomMenu)}</ContextActions>}
- <ChatListResize {...chatList}/>
+ <div className="account-bar"><button id="open-profile" className="account" type="button" aria-label="Профиль" title="Профиль" aria-current={view==='profile'} disabled={!client} onClick={()=>profile.open('profile','open-profile')}><Avatar own name={displayName} mxc={ownAvatar} identity={session.userId}/><span className="room-info"><strong>{displayName}</strong><small>Профиль и настройки</small></span><Icon name="chevron" size={17}/></button></div>
+ </div>
+ {!profile.page&&<ChatListResize {...chatList}/>}
+ {profile.page&&client&&<ProfileWorkspace client={client} session={session} nav={profile} name={displayName} mxc={ownAvatar}
+  chooseRoom={selectRoom} onUpdate={patch=>setOwnProfile(current=>({...current,...patch}))}
+  logout={async()=>{
+   await logout(client,session);
+   writeDrafts(session.userId,{});profile.close();setClient(null);setSession(null);setRecoveryAttention(false);
+   setStatus('Подключение…');setRoomId('');setQuery('');setRoomFilter('all');setFolder('');setOwnProfile({});
+   setAttachments({});setRoomDetails(null);setDrafts({});setReplies({});setPassword('');dismissIncoming();setCall(null);
+  }}
+  theme={theme} setTheme={setTheme} wallpaper={wallpaper} setWallpaper={setWallpaper}
+  mutedRooms={joinedRooms.filter(candidate=>muted(candidate.roomId))}
+  recovering={recovering} recoveryStatus={recovering||recoveryAttention||status==='Веб-устройство подтверждено.'?status:''}
+  restore={(secret,key)=>restoreHistory(client,session,secret,key)} onMatrixUpdate={()=>refresh(value=>value+1)}/>}
  </aside>}
  <main><MusicPlayer key={session?.userId} client={client}>
-
- {error&&<div role="alert" className="error">{error}</div>}{!session?<section className="auth glass"><div className="auth-mark" aria-label="Larpgram"><span aria-hidden="true">L</span></div>
+ {error&&!blockUser&&<div role="alert" className="error">{error}</div>}{!session?<section className="auth glass"><div className="auth-mark" aria-label="Larpgram"><Icon name="chatBrand" size={34}/></div>
  {authMode!=='login'?<AccountForm mode={authMode} onBack={()=>setAuthMode('login')} onDone={name=>{
   setUsername(name);setAuthNotice(authMode==='register'?'Аккаунт создан. Теперь можно войти.':'Пароль обновлён. Войдите с новым паролем.');setAuthMode('login');
  }}/>:<><h2>{ticket?'Подтверждение входа':'Вход'}</h2>{ticket&&<p>Введите шестизначный код из письма.</p>}{authNotice&&<p role="status">{authNotice}</p>}<form onSubmit={e=>{e.preventDefault();run(async()=>{
@@ -727,41 +833,34 @@ function App(){
   <button type="button" disabled={!owned||busy} onClick={()=>{setError('');setPassword('');setAuthMode('reset')}}>Забыли пароль?</button>
  </div>}
  </>}</section>:<>
- {profile.page&&client&&<ProfileWorkspace client={client} session={session} nav={profile} name={displayName} mxc={ownAvatar}
-  chooseRoom={selectRoom} onUpdate={patch=>setOwnProfile(current=>({...current,...patch}))}
-  logout={async()=>{
-   await logout(client,session);
-   writeDrafts(session.userId,{});profile.close();setClient(null);setSession(null);setRecoveryAttention(false);
-   setStatus('Подключение…');setRoomId('');setQuery('');setRoomFilter('all');setFolder('');setOwnProfile({});
-   setAttachments({});setRoomDetails(null);setDrafts({});setReplies({});setPassword('');dismissIncoming();setCall(null);
-  }}
-  theme={theme} setTheme={setTheme} wallpaper={wallpaper} setWallpaper={setWallpaper}
-  mutedRooms={joinedRooms.filter(candidate=>muted(candidate.roomId))}
-  recovering={recovering} recoveryStatus={recovering||recoveryAttention||status==='Веб-устройство подтверждено.'?status:''}
-  restore={(secret,key)=>restoreHistory(client,session,secret,key)} onMatrixUpdate={()=>refresh(value=>value+1)}/>}
- <div className="conversation-layout" hidden={view!=='chats'}>
- <section className="chat" hidden={view!=='chats'} aria-label="Переписка" data-file-drag={fileDrag}
+ <div className="conversation-layout">
+ <section className="chat" aria-label="Переписка" data-file-drag={fileDrag}
   onDragOver={event=>{if(canWrite&&event.dataTransfer.types.includes('Files')){event.preventDefault();event.dataTransfer.dropEffect='copy';setFileDrag(true)}}}
   onDragLeave={event=>{if(!(event.relatedTarget instanceof Node&&event.currentTarget.contains(event.relatedTarget)))setFileDrag(false)}}
   onDrop={event=>{setFileDrag(false);if(canWrite&&event.dataTransfer.files.length){event.preventDefault();addFiles(roomId,Array.from(event.dataTransfer.files))}}}>
- <header className="chat-header glass">
+ {room&&<header className="chat-header">
+  <button ref={backToChats} className="icon-button chat-back" type="button" aria-label="К списку чатов" title="К списку чатов" onClick={showChats}><Icon name="arrowBack" size={22}/></button>
   {room&&presentation?<button type="button" className="chat-identity" ref={headerIdentity} aria-expanded={!!roomDetails} aria-controls={roomDetails?'conversation-details':undefined} onClick={event=>{
    if(roomDetails)closeDetails();
    else openDetails(presentation.peer?{kind:'user',userId:presentation.peer}:{kind:'room'},event.currentTarget);
   }}>
    <Avatar {...presentation.avatar}/>
-   <span className="chat-heading"><strong>{room.name}</strong>{!presentation.avatar.saved&&<small>{presentation.peer?userHandle(presentation.peer):memberCountLabel(room)}</small>}</span>
+   <span className="chat-heading"><strong>{room.name}</strong>{!presentation.avatar.saved&&(presentation.peer?<ContactActivity activity={peerActivity}/>:<small>{memberCountLabel(room)}</small>)}</span>
   </button>:null}
   {room?.getMyMembership()==='join'&&client&&<div className="call-buttons">
    {activeCall(client,room)&&<small className="call-active">Идёт звонок</small>}
-   {(!isBroadcastRoom(room)||activeCall(client,room))&&<>
-   <button className="icon-button" type="button" aria-label="Аудиозвонок" title="Аудиозвонок" onClick={()=>setCall({roomId,intent:intentFor(!!presentation?.peer,false,activeCall(client,room))})}><Icon name="phone"/></button>
-   <button className="icon-button" type="button" aria-label="Видеозвонок" title="Видеозвонок" onClick={()=>setCall({roomId,intent:intentFor(!!presentation?.peer,true,activeCall(client,room))})}><Icon name="camera"/></button>
-   </>}
-   <button className="icon-button" type="button" aria-label="Поиск в чате" title="Поиск в чате" aria-expanded={searchOpen} onClick={()=>setSearchOpen(!searchOpen)}><Icon name="search"/></button>
+   {(!isBroadcastRoom(room)||activeCall(client,room))&&<IconButton icon="phone" label="Аудиозвонок" onClick={()=>setCall({roomId,intent:intentFor(!!presentation?.peer,false,activeCall(client,room))})}/>}
+   <button ref={chatSearchToggle} className="icon-button" type="button" aria-label="Поиск в чате" title="Поиск в чате" aria-expanded={searchOpen}
+    aria-controls={searchOpen?'chat-search':undefined} onClick={()=>setSearchOpen(!searchOpen)}><Icon name="search"/></button>
+   <IconButton icon="overflow" label="Действия с чатом" aria-expanded={!!roomMenu?.fromHeader} onClick={event=>{
+    if(roomMenu?.fromHeader){closeRoomMenu();return}
+    const trigger=event.currentTarget;
+    const rect=trigger.getBoundingClientRect();
+    setRoomMenu({id:room.roomId,trigger,x:rect.right,y:rect.bottom+8,align:'end',fromHeader:true});
+   }}/>
   </div>}
- </header>
- <Timeline key={'timeline:'+roomId} room={room} client={client} userId={session.userId} status={status} visible={view==='chats'} busy={busy} searchOpen={searchOpen} setSearchOpen={setSearchOpen} jumpRequest={jumpRequest}
+ </header>}
+ <Timeline key={'timeline:'+roomId} room={room} client={client} userId={session.userId} status={status} busy={busy} searchOpen={searchOpen} setSearchOpen={setSearchOpen} closeSearch={closeSearch} jumpRequest={jumpRequest}
  onStickerPack={event=>{setSelectedSticker(event);setEmojiOpen(true)}}
  onProfile={(id,trigger)=>openDetails({kind:'user',userId:id},trigger)}
  onRetry={event=>run(async()=>{if(client&&room){await client.resendEvent(event,room);const body=event.getContent().body;if(typeof body==='string'&&event.getContent().msgtype===sdk.MsgType.Text)updateDraft(roomId,'',body)}})}
@@ -798,14 +897,15 @@ function App(){
   remove={id=>setAttachments(current=>({...current,[roomId]:(current[roomId]??[]).filter(item=>item.id!==id)}))}
   onBusy={setUploading} consumeReply={()=>setReplies(current=>current[roomId]===reply?{...current,[roomId]:undefined}:current)}/>}
  <div className="composer-dock glass" hidden={!canWrite}>
- {canWrite&&room&&<form className="composer" onSubmit={e=>{e.preventDefault();run(async()=>{if(!text.trim()||busy||uploading)return;const replyId=reply?.getId();
+ {canWrite&&room&&<form id="message-composer" className="composer" onSubmit={e=>{e.preventDefault();run(async()=>{if(!text.trim()||busy||uploading)return;const replyId=reply?.getId();
  if(replyId){
   await client!.sendMessage(roomId,{msgtype:sdk.MsgType.Text,body:text,'m.relates_to':{'m.in_reply_to':{event_id:replyId}}});
   setReplies(current=>current[roomId]===reply?{...current,[roomId]:undefined}:current);
  }else{
   await client!.sendTextMessage(roomId,text);
  }
- updateDraft(roomId,'',text)})}}><button type="button" className="icon-button" aria-label="Медиапанель" title="Эмодзи, стикеры и GIF" aria-expanded={emojiOpen} onClick={()=>{setSelectedSticker(undefined);setEmojiOpen(!emojiOpen)}}><Icon name={emojiOpen?'keyboard':'emoji'}/></button>
+ updateDraft(roomId,'',text)})}}>
+ <label className="attach icon-button" title="Прикрепить файл"><Icon name="clip" size={22}/><input aria-label="Прикрепить файлы" type="file" multiple onChange={event=>{addFiles(roomId,Array.from(event.target.files??[]));event.target.value=''}}/></label>
  <textarea ref={composerInput} aria-label="Сообщение" placeholder="Сообщение" rows={1} value={text}
  onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length){event.preventDefault();addFiles(roomId,files)}}}
  onChange={e=>updateDraft(roomId,e.target.value)} onKeyDown={event=>{
@@ -813,9 +913,10 @@ function App(){
    event.preventDefault();
    event.currentTarget.form?.requestSubmit();
   }
- }}/><label className="attach icon-button" title="Прикрепить файл"><Icon name="clip"/><input aria-label="Прикрепить файлы" type="file" multiple onChange={event=>{addFiles(roomId,Array.from(event.target.files??[]));event.target.value=''}}/></label>
- {!!text.trim()&&<IconButton icon="send" className="send-button" label="Отправить" variant="primary" type="submit" disabled={uploading} busy={busy}/>}
- {room.hasEncryptionStateEvent()&&!text.trim()&&<IconButton icon="overflow" size={18} className="record-mode" label={recordMode==='voice'?'Переключить на видеосообщение':'Переключить на голосовое'} onClick={()=>setRecordMode(mode=>mode==='voice'?'video':'voice')}/>}</form>}
+ }}/>
+ <button type="button" className="icon-button" aria-label="Медиапанель" title="Эмодзи, стикеры и GIF" aria-expanded={emojiOpen} onClick={()=>{setSelectedSticker(undefined);setEmojiOpen(!emojiOpen)}}><Icon name={emojiOpen?'keyboard':'emoji'} size={22}/></button>
+ {room.hasEncryptionStateEvent()&&!text.trim()&&<IconButton icon={recordMode==='voice'?'videoNote':'mic'} size={19} className="record-mode" label={recordMode==='voice'?'Переключить на видеосообщение':'Переключить на голосовое'} onClick={()=>setRecordMode(mode=>mode==='voice'?'video':'voice')}/>}</form>}
+ {canWrite&&!!text.trim()&&<IconButton icon="send" className="send-button" label="Отправить" variant="primary" type="submit" form="message-composer" disabled={uploading} busy={busy}/>}
  {emojiOpen&&client&&room&&<ComposerMedia key={'media:'+roomId+':'+(selectedSticker?.getId()??'picker')} selectedSticker={selectedSticker} client={client} room={room} busy={busy||uploading} close={()=>{setEmojiOpen(false);requestAnimationFrame(()=>composerInput.current?.focus())}}
   stageFile={file=>addFiles(roomId,[file])}
   sendSticker={sticker=>void run(async()=>{
@@ -836,18 +937,20 @@ function App(){
  </section>
  {room&&client&&presentation&&roomDetails&&<ConversationDetails key={roomId} room={room} client={client} avatar={presentation.avatar} target={roomDetails}
   close={closeDetails} openUser={id=>openDetails({kind:'user',userId:id})} openDirect={openDirect}
-  peer={presentation.peer} muted={muted(roomId)} busy={busy} toggleMute={()=>void run(async()=>{
-   await client.setRoomMutePushRule('global',roomId,!muted(roomId));
-   refresh(value=>value+1);
-  })}
-  changeBlock={(id,block)=>void run(async()=>{
-   const ignored=client.getIgnoredUsers();
-   await client.setIgnoredUsers(block?[...new Set([...ignored,id])]:ignored.filter(user=>user!==id));
-  })}
-  startCall={video=>setCall({roomId,intent:intentFor(!!presentation.peer,video,activeCall(client,room))})}
-  openChat={selectRoom} jump={id=>{setJumpRequest({id});closeDetails()}} describe={messageBody}
-  actions={room.getMyMembership()==='join'&&roomActions(room,undefined,!presentation.peer)}/>}
+  peer={presentation.peer} peerActivity={peerActivity} openBlock={openBlock}
+  openChat={selectRoom} jump={id=>{setJumpRequest({id});closeDetails()}} describe={messageBody}/>}
  </div>
+ {roomMenu&&menuRoom&&<ContextActions anchor={roomMenu} close={()=>setRoomMenu(null)} label="Действия с чатом">{roomActions(menuRoom,menuPeer)}</ContextActions>}
+ {client&&blockUser&&<Confirm title={`${blocked?'Разблокировать':'Заблокировать'} ${userPresentation(client,room,blockUser).name}?`}
+  action={blocked?'Разблокировать':'Заблокировать'} busy={busy} onCancel={()=>{setBlockUser(null);setError('')}}
+  onConfirm={()=>void run(async()=>{
+   const ignored=client.getIgnoredUsers();
+   await client.setIgnoredUsers(blocked?ignored.filter(id=>id!==blockUser):[...new Set([...ignored,blockUser])]);
+   setBlockUser(null);
+  })}>
+  {!blocked&&<p>Сообщения этого пользователя будут скрыты во всех чатах.</p>}
+  {error&&<p role="alert" className="error">{error}</p>}
+ </Confirm>}
  {newRoom&&client&&<dialog ref={newRoomDialog} className="message-dialog" onCancel={event=>{event.preventDefault();if(!busy)setNewRoom(null)}}>
   <form onSubmit={event=>{event.preventDefault();if(busy)return;run(async()=>{
    const users=[...new Set(invitees.split(/[\s,]+/).filter(Boolean))];
