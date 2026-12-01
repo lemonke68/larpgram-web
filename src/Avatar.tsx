@@ -6,13 +6,15 @@ function createAvatarCache(token?:string|null){
   const urls=new Set<string>();
   const controller=new AbortController();
   return {
-    load(mxc:string){
+    load(mxc:string,original=false){
       const match=mxc.match(/^mxc:\/\/([^/]+)\/([^/]+)$/);
       if(!match||!token)return Promise.resolve(null);
-      const cached=requests.get(mxc);
+      const key=original?'original:'+mxc:mxc;
+      const cached=requests.get(key);
       if(cached)return cached;
       const path=match.slice(1).map(encodeURIComponent).join('/');
-      const request=fetch('/_matrix/client/v1/media/thumbnail/'+path+'?width=96&height=96&method=crop',{
+      const source=original?'download/'+path:'thumbnail/'+path+'?width=96&height=96&method=crop';
+      const request=fetch('/_matrix/client/v1/media/'+source,{
         headers:{Authorization:'Bearer '+token},
         signal:controller.signal,
       }).then(async response=>{
@@ -22,8 +24,8 @@ function createAvatarCache(token?:string|null){
         const url=URL.createObjectURL(blob);
         urls.add(url);
         return url;
-      }).catch(()=>{requests.delete(mxc);return null});
-      requests.set(mxc,request);
+      }).catch(()=>{requests.delete(key);return null});
+      requests.set(key,request);
       return request;
     },
     dispose(){
@@ -35,7 +37,22 @@ function createAvatarCache(token?:string|null){
   };
 }
 
+export function MatrixEmoticon({name,mxc}:{name:string;mxc:string}){
+  const cache=useContext(AvatarCache);
+  const [image,setImage]=useState<{mxc:string;cache:typeof cache;url:string}|null>(null);
+  useEffect(()=>{
+    if(!cache)return;
+    let active=true;
+    void cache.load(mxc,true).then(url=>{if(active&&url)setImage({mxc,cache,url})});
+    return ()=>{active=false};
+  },[cache,mxc]);
+  const current=image?.mxc===mxc&&image.cache===cache?image:null;
+  return current?<img className="matrix-emoticon" src={current.url} alt={name} onError={()=>setImage(previous=>previous===current?null:previous)}/>:<span>{name}</span>;
+}
+
 const AvatarCache=createContext<ReturnType<typeof createAvatarCache>|null>(null);
+
+export function useMatrixMedia(){return useContext(AvatarCache)}
 
 export function AvatarProvider({token,children}:{token?:string|null;children:ReactNode}){
   const cache=useMemo(()=>createAvatarCache(token),[token]);

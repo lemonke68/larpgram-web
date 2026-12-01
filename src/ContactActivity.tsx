@@ -50,6 +50,6 @@ function formatLastSeen(timestamp:number){
 export function ContactActivity({activity}:{activity?:Activity}){
   const lastSeen=activity?.lastSeen===undefined?null:formatLastSeen(activity.lastSeen);
   return <small className="contact-activity" data-online={activity?.online}>
-    {activity?.online?'В сети':lastSeen?<><span className="contact-activity-prefix">Был онлайн </span><span>{lastSeen}</span></>:'Время активности недоступно'}
+    {activity?.online?'В сети':lastSeen?<><span className="contact-activity-prefix">Был(-а) онлайн </span><span>{lastSeen}</span></>:'Время активности недоступно'}
   </small>;
 }

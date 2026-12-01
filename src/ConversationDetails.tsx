@@ -83,22 +83,30 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
   const activeTab=available.find(([id])=>id===tab)?.[0]??available[0]?.[0];
   const gallery=activeTab&&activeTab!=='groups'?media[activeTab]??[]:[];
   const canShowMore=gallery.length>limit;
-  const canFetchEarlier=!!room.oldState.paginationToken;
-  const autoFetch=canFetchEarlier&&page<3&&(activeTab!=='groups'||available.length===1);
-  useEffect(()=>{setTab(activeTab);setLimit(24)},[activeTab]);
+  const canFetchEarlier=!!room.oldState.paginationToken&&(activeTab!=='groups'||available.length===1);
+  useEffect(()=>{
+    setLimit(24);
+    if(activeTab&&activeTab!=='groups')setTab(current=>current??activeTab);
+  },[activeTab,userId]);
   const loadOlder=useCallback(()=>{
-    if(request.current||!room.oldState.paginationToken)return;
+    const token=room.oldState.paginationToken;
+    if(request.current||!token)return;
+    const eventCount=room.getLiveTimeline().getEvents().length;
     request.current=true;
     setLoading(true);
     setLoadError(false);
-    void client.scrollback(room,50).then(()=>setPage(value=>value+1),()=>setLoadError(true)).finally(()=>{
+    void client.scrollback(room,50).then(()=>{
+      if(room.oldState.paginationToken===token&&room.getLiveTimeline().getEvents().length===eventCount){
+        setLoadError(true);
+      }else setPage(value=>value+1);
+    },()=>setLoadError(true)).finally(()=>{
       request.current=false;
       setLoading(false);
     });
   },[client,room]);
   useEffect(()=>{
     const marker=sentinel.current;
-    if(!marker||(!canShowMore&&!autoFetch)||loading||loadError)return;
+    if(!marker||loading||loadError&&!canShowMore)return;
     const observer=new IntersectionObserver(entries=>{
       if(!entries.some(entry=>entry.isIntersecting))return;
       if(canShowMore)setLimit(value=>value+24);
@@ -106,7 +114,7 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
     },{root:scroller.current,rootMargin:'0px 0px 80px'});
     observer.observe(marker);
     return ()=>observer.disconnect();
-  },[activeTab,autoFetch,canShowMore,limit,loading,loadError,loadOlder,page]);
+  },[activeTab,canFetchEarlier,canShowMore,limit,loading,loadError,loadOlder,page,userId]);
   const style=panel.width===null?undefined:{'--details-width':panel.width+'px'} as CSSProperties;
 
   return <div className="conversation-details-shell" style={style}>
@@ -144,6 +152,7 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
           <button key={id} type="button" aria-pressed={activeTab===id} onClick={()=>setTab(id)}>{label}</button>
         )}
       </div>}
+      {activeTab==='groups'&&canFetchEarlier&&<div ref={sentinel} className="gallery-sentinel" aria-hidden="true"/>}
       {activeTab==='groups'?<>
         {groups.map(group=><button type="button" className="person-row" key={group.roomId} onClick={()=>openChat(group.roomId)}>
           <Avatar {...roomPresentation(client,group,peers).avatar}/><span><strong>{group.name}</strong></span>
@@ -160,13 +169,10 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
             </article>;
           })}
         </div>}
-      {!available.length&&!loading&&!loadError&&!autoFetch&&<p role="status" className="gallery-empty">
-        {canFetchEarlier?'В загруженной истории пока нет медиа':'Общих медиа пока нет'}
-      </p>}
-      {(canShowMore||autoFetch)&&<div ref={sentinel} className="gallery-sentinel" aria-hidden="true"/>}
+      {!available.length&&!loading&&!canFetchEarlier&&<p role="status" className="gallery-empty">Общих медиа пока нет</p>}
+      {activeTab!=='groups'&&(canShowMore||canFetchEarlier)&&<div ref={sentinel} className="gallery-sentinel" aria-hidden="true"/>}
       {loading&&<small role="status" className="gallery-history-status">Загрузка…</small>}
-      {loadError?<div role="alert" className="gallery-history-status">Не удалось загрузить вложения <Button onClick={loadOlder}>Повторить</Button></div>:
-        canFetchEarlier&&!loading&&!autoFetch&&!canShowMore&&<Button className="gallery-load-more" onClick={loadOlder}>Загрузить ещё медиа</Button>}
+      {loadError&&canFetchEarlier&&<div role="alert" className="gallery-history-status">Не удалось загрузить вложения <Button onClick={loadOlder}>Повторить</Button></div>}
     </section>
    </aside>
   </div>;

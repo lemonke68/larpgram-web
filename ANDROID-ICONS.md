@@ -78,8 +78,7 @@ Compose anchors: TgPreferencesRootView, SettingsCategory, EditUserProfileView, T
 TgHomeTabBar, TgChatHeader, TgComposerLayout, LarpgramRecordModeButton, SendButtonIcon,
 TgProfileKit, PasswordVisibilityToggle and TgFormNextButton.
 
-Web choices: Folder represents archive, Minus/FullScreen represent shell collapse/expand,
-Chat jumps to the source message, and Restart retries.
+Web uses the imported Folder icon for Matrix folders and [Lucide Archive Arrow Down](https://lucide.dev/icons/archive-arrow-down) for archive actions. The Lucide notice is included in [public/licenses/lucide.txt](public/licenses/lucide.txt). Minus and FullScreen collapse or expand the call shell, Chat jumps to the source message, and Restart retries.
 Element Call vendor internals are separate from this catalogue.
 
 Element Call is the existing vendor build from `element-call-interface@9f7c35c`

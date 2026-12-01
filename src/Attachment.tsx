@@ -141,7 +141,8 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
   const title=String(content.filename??content.body??'Вложение');
   const circle=kind==='video'&&isVideoNote(event);
   const playable=url&&state?.playable&&!unsupported;
-  const dimensions=Number(content.info?.w)>0&&Number(content.info?.h)>0?{width:Number(content.info.w),height:Number(content.info.h)}:undefined;
+  const width=Number(content.info?.w),height=Number(content.info?.h);
+  const dimensions=Number.isFinite(width)&&Number.isFinite(height)&&width>0&&height>0?{width,height}:undefined;
   const voice=kind==='audio'?voiceInfo(content):null;
   const shared=kind==='audio'&&!voice?music:null;
   const current=shared?.event?.getId()===event.getId()?shared:null;
@@ -159,6 +160,11 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
   const date=gallery?mediaDate.format(event.getTs()):'';
   const tile=gallery&&!circle&&(kind==='image'||kind==='video');
   const inlineStyle=inlineWidth&&inlineWidth.url===url?{'--inline-media-width':inlineWidth.width+'px'} as CSSProperties:undefined;
+  const pendingVisual=!tile&&!circle&&(kind==='image'||kind==='video')&&!playable;
+  const placeholderStyle=pendingVisual?{
+    '--inline-media-width':(dimensions?inlineMediaWidth(dimensions.width,dimensions.height)??320:320)+'px',
+    '--inline-media-ratio':dimensions?`${dimensions.width} / ${dimensions.height}`:'4 / 3',
+  } as CSSProperties:undefined;
   const sizeInline=(width:number,height:number)=>{
     const size=inlineMediaWidth(width,height);
     if(!url||size===undefined)return;
@@ -262,7 +268,7 @@ export function Attachment({event,client,gallery=false,jump,sender,openStickerPa
         }}><span><Icon name={playing?'pause':'play'} size={22}/></span></button>
       </div>{playError&&<small role="alert">Не удалось воспроизвести видеосообщение</small>}</>:
       playable&&kind==='video'?<div className="video-player" style={inlineStyle}><video className="message-video" controls playsInline preload="auto" src={url+'#t=0.1'} onLoadedMetadata={event=>sizeInline(event.currentTarget.videoWidth,event.currentTarget.videoHeight)} onError={()=>setUnsupported(true)}/><IconButton icon="maximize" type="button" title="Открыть видео" label="Открыть видео" onClick={open}/></div>:
-      <button type="button" className={circle?'attachment-file circle-placeholder':'attachment-file'} onClick={event=>{if(!url&&kind!=='file'){if(state?.error)retry();else setRequested(true)}else open(event)}}>
+      <button type="button" className={circle?'attachment-file circle-placeholder':pendingVisual?'attachment-file inline-visual-placeholder':'attachment-file'} style={placeholderStyle} onClick={event=>{if(!url&&kind!=='file'){if(state?.error)retry();else setRequested(true)}else open(event)}}>
         <Icon name={state?.error?'retry':kind==='audio'?'music':kind==='video'?'camera':kind==='image'?'image':'file'}/>
         <span><strong>{voice?(gallery?sender:'Голосовое сообщение'):circle?'Видеосообщение':title}</strong>
         <small role={state?.error?'alert':requested&&!state?'status':undefined}>{state?.error?'Недоступно · повторить':requested&&!state?'Загрузка…':url?'Открыть файл':voice&&gallery?date:undefined}</small></span>

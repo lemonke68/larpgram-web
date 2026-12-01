@@ -48,7 +48,7 @@ export function ContextActions({anchor,close,label,children}:{anchor:ActionAncho
   position();
   const observer=new ResizeObserver(position);
   observer.observe(element);
-  element.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true});
+  if(!element.contains(document.activeElement))element.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true});
   return ()=>observer.disconnect();
  },[anchor]);
  useEffect(()=>{
@@ -71,8 +71,9 @@ export function ContextActions({anchor,close,label,children}:{anchor:ActionAncho
   onKeyDown={event=>{
    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();close();anchor.trigger.focus({preventScroll:true});return}
    if(!['ArrowUp','ArrowDown','Home','End','Tab'].includes(event.key))return;
-   const buttons=Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
-   const index=buttons.indexOf(document.activeElement as HTMLButtonElement);
+   if(event.key!=='Tab'&&event.target instanceof HTMLInputElement)return;
+   const buttons=Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled)'));
+   const index=buttons.indexOf(document.activeElement as HTMLElement);
    const next=event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowUp'||event.shiftKey?-1:1)+buttons.length)%buttons.length;
    event.preventDefault();
    buttons[next]?.focus();

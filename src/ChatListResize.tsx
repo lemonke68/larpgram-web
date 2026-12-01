@@ -22,7 +22,8 @@ export function usePanelWidth(panel:'chats'|'details'='chats'){
  return {width,min,max,setWidth,storage,details};
 }
 
-export function ChatListResize({width,setWidth,min:minimum,max:maximum,storage,details}:ReturnType<typeof usePanelWidth>){
+export function ChatListResize({width,setWidth,min,max:maximum,storage,details,ownProfile=false}:ReturnType<typeof usePanelWidth>&{ownProfile?:boolean}){
+ const minimum=ownProfile?288:min;
  const handle=useRef<HTMLDivElement>(null);
  const drag=useRef<{id:number;x:number;initial:number;current:number;maximum:number}|null>(null);
  const [dragging,setDragging]=useState(false);
@@ -67,7 +68,7 @@ export function ChatListResize({width,setWidth,min:minimum,max:maximum,storage,d
  }
 
  return <div ref={handle} className="chat-list-resize" data-dragging={dragging} data-side={details?'left':'right'} role="separator" tabIndex={0}
-  aria-label={details?'Ширина панели профиля':'Ширина списка чатов'} aria-controls={details?'conversation-details':'chat-list'} aria-orientation="vertical"
+  aria-label={details?'Ширина панели профиля':ownProfile?'Ширина личного профиля и настроек':'Ширина списка чатов'} aria-controls={details?'conversation-details':'chat-list'} aria-orientation="vertical"
   aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={renderedWidth||width||(details?320:356)}
   title="Перетащите, чтобы изменить ширину панели"
   onPointerDown={event=>{

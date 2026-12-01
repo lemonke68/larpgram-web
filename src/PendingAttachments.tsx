@@ -3,8 +3,9 @@ import {MsgType,type MatrixClient,type MatrixEvent,type Room} from 'matrix-js-sd
 import {encryptAttachment} from 'matrix-encrypt-attachment';
 import {albumName} from './albums';
 import {Icon} from './Icon';
+import type {PickerGif} from './ComposerMedia';
 
-export type PendingFile={id:string;file:File;caption:string;album?:{id:string;index:number;count:number}};
+export type PendingFile={id:string;file:File;caption:string;pickerGif?:PickerGif;album?:{id:string;index:number;count:number}};
 
 function FilePreview({file}:{file:File}){
  const [url,setUrl]=useState('');
@@ -19,8 +20,8 @@ function FilePreview({file}:{file:File}){
  return !url?null:image?<img src={url} alt="Предпросмотр вложения"/>:<video src={url} controls playsInline/>;
 }
 
-export function PendingAttachments({client,room,items,busy,reply,update,remove,onBusy,consumeReply}:{client:MatrixClient;room:Room;items:PendingFile[];
- busy:boolean;reply?:MatrixEvent;update:(id:string,caption:string)=>void;remove:(id:string)=>void;onBusy:(value:boolean)=>void;consumeReply:()=>void;
+export function PendingAttachments({client,room,items,busy,reply,update,remove,onBusy,consumeReply,onSent}:{client:MatrixClient;room:Room;items:PendingFile[];
+ busy:boolean;reply?:MatrixEvent;update:(id:string,caption:string)=>void;remove:(id:string)=>void;onBusy:(value:boolean)=>void;consumeReply:()=>void;onSent:(file:PendingFile)=>void;
 }){
  const [progress,setProgress]=useState<{index:number;total:number;percent:number;canCancel:boolean}|null>(null);
  const [error,setError]=useState('');
@@ -78,6 +79,7 @@ export function PendingAttachments({client,room,items,busy,reply,update,remove,o
      }
     }
     if(reply&&!replied){consumeReply();replied=true}
+    onSent(item);
     remove(item.id);
    }
   }catch{

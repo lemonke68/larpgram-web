@@ -7,10 +7,10 @@ import * as sdk from 'matrix-js-sdk';
 import {api,login,start,recover,logout,savedSession,waitForInitialSync,type Session} from './session';
 import './style.css';
 import {Icon} from './Icon';
-import {ContextActions,contextKey,useLongPress,type ActionAnchor} from './ContextActions';
+import {ContextActions,contextKey,interactive,useLongPress,type ActionAnchor} from './ContextActions';
 import {messageLinks} from './profileMedia';
 import {VideoNote} from './VideoNote';
-import {Avatar,AvatarProvider} from './Avatar';
+import {Avatar,AvatarProvider,MatrixEmoticon} from './Avatar';
 import {Attachment,isSticker,isVideoNote,mediaKind,stickerPackField} from './Attachment';
 import {ConversationDetails,type DetailsTarget} from './ConversationDetails';
 import {directPeers,isBroadcastRoom,memberCountLabel,roomPresentation,userPresentation} from './roomPresentation';
@@ -22,7 +22,10 @@ import {ProfileWorkspace} from './ProfileWorkspace';
 import {useProfileNavigation} from './ProfileNavigation';
 import {Button,Confirm,IconButton,PasswordInput} from './Controls';
 import {albumPart} from './albums';
-import {ComposerMedia} from './ComposerMedia';
+import {ComposerMedia,rememberPickerGif,rememberPickerSticker,type PickerGif,type MediaTab} from './ComposerMedia';
+import {ComposerInput,type ComposerInputHandle} from './ComposerInput';
+import {ReactionEmojiPicker} from './ReactionEmojiPicker';
+import {inlineEmotes,isMxc,packMessage,useSavedPacks,type ImagePack} from './imagePacks';
 import {PendingAttachments,type PendingFile} from './PendingAttachments';
 import {readDrafts,writeDrafts,type Drafts} from './drafts';
 import {VoiceRecorder} from './VoiceRecorder';
@@ -37,9 +40,10 @@ function readTheme(){
  }
 }
 const quickReactions=['👍','❤️','🔥','😂','👏','😢'];
-const moreReactions=[...quickReactions,'👎','🎉','😍','🤔','😮','🙏','💯','🤝','👀','💜'];
+const fastReaction='❤️';
 const messageDay = new Intl.DateTimeFormat('ru', {dateStyle:'long'});
 const messageTime = new Intl.DateTimeFormat('ru', {hour:'2-digit',minute:'2-digit'});
+const singleUnicodeEmoji=/^(?:[0-9#*]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|\u{1F3F4}[\u{E0061}-\u{E007A}]+\u{E007F}|(?:\p{Emoji_Presentation}|\p{Emoji}\uFE0F)\uFE0F?\p{Emoji_Modifier}?(?:\u200D(?:\p{Emoji_Presentation}|\p{Emoji}\uFE0F)\uFE0F?\p{Emoji_Modifier}?)*)$/u;
 const previewDate = new Intl.DateTimeFormat('ru', {day:'numeric',month:'short'});
 
 function roomTime(timestamp:number){
@@ -83,28 +87,67 @@ function roomPreview(room:sdk.Room,direct:boolean){
 type MessageAction = 'edit'|'delete'|'forward';
 type TimelineAction = MessageAction|'pin'|'copy';
 
-function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerPack,onRetry,busy,searchOpen,setSearchOpen,closeSearch,onProfile,jumpRequest}:{
+function visibleMessageAnchor(viewport:HTMLDivElement){
+ const rows=viewport.querySelectorAll<HTMLElement>('.message-list > .message-row:not([hidden])');
+ const {top,bottom}=viewport.getBoundingClientRect();
+ // Find the first row that starts in view. Use a partial row when it fills the viewport.
+ let first=0,last=rows.length;
+ while(first<last){
+  const middle=Math.floor((first+last)/2);
+  if(rows[middle].getBoundingClientRect().top<top)first=middle+1;
+  else last=middle;
+ }
+ const next=rows[first];
+ const row=next&&next.getBoundingClientRect().top<bottom?next:rows[first-1];
+ return row?{row,offset:row.getBoundingClientRect().top-top}:null;
+}
+
+function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerPack,onRetry,busy,searchOpen,setSearchOpen,closeSearch,onProfile,jumpRequest,savedPacks}:{
  room:sdk.Room|null; client:sdk.MatrixClient|null; userId:string; status:string; onStickerPack:(event:sdk.MatrixEvent)=>void;
  onReply:(event:sdk.MatrixEvent)=>void; onAction:(kind:TimelineAction,event:sdk.MatrixEvent)=>void;
- onReact:(id:string,key:string,ownReaction?:string)=>void; onRetry:(event:sdk.MatrixEvent)=>void; busy:boolean; searchOpen:boolean; setSearchOpen:(open:boolean)=>void; closeSearch:()=>void; onProfile:(id:string,trigger:HTMLElement)=>void; jumpRequest:{id:string}|null;
+ onReact:(id:string,key:string,ownReaction?:string)=>void; onRetry:(event:sdk.MatrixEvent)=>void; busy:boolean; searchOpen:boolean; setSearchOpen:(open:boolean)=>void; closeSearch:()=>void; onProfile:(id:string,trigger:HTMLElement)=>void; jumpRequest:{id:string}|null; savedPacks:ImagePack[];
 }){
  const scroll = useRef<HTMLDivElement>(null);
  const followLatest = useRef(true);
- const latestScrollTop = useRef(0);
+ const adjustedScrollTop = useRef<number|null>(null);
+ const readingAnchor = useRef<ReturnType<typeof visibleMessageAnchor>>(null);
  function scrollToLatest(viewport:HTMLDivElement){
   viewport.scrollTop=viewport.scrollHeight;
-  latestScrollTop.current=viewport.scrollTop;
+  adjustedScrollTop.current=viewport.scrollTop;
+ }
+ function preserveScroll(viewport:HTMLDivElement){
+  if(!viewport.clientHeight)return;
+  if(followLatest.current){scrollToLatest(viewport);return}
+  const anchor=readingAnchor.current;
+  if(!anchor||anchor.row.hidden||!viewport.contains(anchor.row)){
+   readingAnchor.current=visibleMessageAnchor(viewport);
+   return;
+  }
+  const delta=anchor.row.getBoundingClientRect().top-viewport.getBoundingClientRect().top-anchor.offset;
+  if(Math.abs(delta)>=1){
+   viewport.scrollTop+=delta;
+   adjustedScrollTop.current=viewport.scrollTop;
+  }
  }
  useEffect(()=>{
   const viewport=scroll.current;
   const list=viewport?.firstElementChild;
   if(!viewport||!list)return;
-  const observer=new ResizeObserver(()=>{if(followLatest.current&&viewport.clientHeight)scrollToLatest(viewport)});
+  const observer=new ResizeObserver(()=>preserveScroll(viewport));
   observer.observe(list);observer.observe(viewport);
-  return ()=>observer.disconnect();
+  const observeRow=(node:Node)=>{if(node instanceof HTMLElement&&node.classList.contains('message-row'))observer.observe(node)};
+  for(const row of list.children)observeRow(row);
+  // Two rows can resize in opposite directions without changing the list height.
+  const mutations=new MutationObserver(records=>{
+   for(const record of records){
+    for(const node of record.removedNodes)if(node instanceof Element)observer.unobserve(node);
+    for(const node of record.addedNodes)observeRow(node);
+   }
+  });
+  mutations.observe(list,{childList:true});
+  return ()=>{mutations.disconnect();observer.disconnect()};
  },[]);
  const pending = useRef(false);
- const anchor = useRef<{id:string;offset:number}|null>(null);
  const [limit,setLimit] = useState(100);
  const [context,setContext]=useState<sdk.EventTimeline|null>(null);
  const [jumpError,setJumpError]=useState(false);
@@ -157,17 +200,9 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
  useLayoutEffect(()=>{
   const list=scroll.current;
   if(!list?.clientHeight)return;
-  if(anchor.current&&!pending.current){
-   const {id,offset}=anchor.current;
-   const message=Array.from(list.querySelectorAll<HTMLElement>('[data-event-id]'))
-    .find(element=>element.dataset.eventId===id);
-   if(message)list.scrollTop+=message.getBoundingClientRect().top-list.getBoundingClientRect().top-offset;
-   anchor.current=null;
-  }else if(followLatest.current){
-   scrollToLatest(list);
-   setAtLatest(true);
-  }
- },[latest,limit]);
+  preserveScroll(list);
+  if(followLatest.current)setAtLatest(true);
+ },[latest,limit,loading,loadError]);
 
  useLayoutEffect(()=>{
   const list=scroll.current;
@@ -180,6 +215,8 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   if(selected.focus)(target.hasAttribute('tabindex')?target:list).focus({preventScroll:true});
   const nearBottom=list.scrollHeight-list.scrollTop-list.clientHeight<72;
   followLatest.current=nearBottom;
+  readingAnchor.current=nearBottom?null:visibleMessageAnchor(list);
+  adjustedScrollTop.current=list.scrollTop;
   setAtLatest(nearBottom);
  },[selected]);
 
@@ -198,7 +235,7 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
    if(!target||!event)throw Error('Сообщение недоступно');
    if(event.isEncrypted())await client.decryptEventIfNeeded(event);
    if(sequence!==jumpSequence.current)return;
-   anchor.current=null;
+   readingAnchor.current=null;
    followLatest.current=false;
    setContext(target===live?null:target);
    setLimit(Math.max(100,target.getEvents().length-target.getEvents().indexOf(event)));
@@ -220,7 +257,7 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   if(!id)return;
   jumpSequence.current++;
   setJumping(false);setJumpError(false);
-  anchor.current=null;
+  readingAnchor.current=null;
   followLatest.current=false;
   setLimit(current=>Math.max(current,messages.length-messages.indexOf(event)));
   setSelected({id,focus});
@@ -233,14 +270,6 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   pending.current=true;
   setLoading(true);
   setLoadError(false);
-  if(!followLatest.current){
-   const top=list.getBoundingClientRect().top;
-   const firstVisible=Array.from(list.querySelectorAll<HTMLElement>('[data-event-id]'))
-    .find(element=>element.getBoundingClientRect().bottom>top);
-   if(firstVisible?.dataset.eventId){
-    anchor.current={id:firstVisible.dataset.eventId,offset:firstVisible.getBoundingClientRect().top-top};
-   }
-  }
   try{
    if(messages.length<=limit&&canFetch){
     if(context)await client.paginateEventTimeline(context,{backwards:true,limit:50});
@@ -248,7 +277,6 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
    }
    setLimit(current=>current+50);
   }catch{
-   anchor.current=null;
    setLoadError(true);
   }finally{
    pending.current=false;
@@ -276,7 +304,7 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
    const list=scroll.current;
    if(!list)return;
    followLatest.current=true;
-   anchor.current=null;
+   readingAnchor.current=null;
    setSelected(null);
    jumpSequence.current++;
    setJumping(false);setJumpError(false);
@@ -315,12 +343,15 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
  </section>}
  <div ref={scroll} className="timeline" tabIndex={0} aria-label="История сообщений" onScroll={event=>{
   longPress.cancel();
-  const {scrollTop,scrollHeight,clientHeight}=event.currentTarget;
+  const viewport=event.currentTarget;
+  const {scrollTop,scrollHeight,clientHeight}=viewport;
   if(clientHeight===0)return;
-  // An image can change the scroll height before a programmatic scroll event arrives.
-  if(followLatest.current&&scrollTop===latestScrollTop.current)return;
-  followLatest.current=scrollHeight-scrollTop-clientHeight<72;
-  setAtLatest(followLatest.current);
+  if(scrollTop!==adjustedScrollTop.current){
+   followLatest.current=scrollHeight-scrollTop-clientHeight<72;
+   readingAnchor.current=followLatest.current?null:visibleMessageAnchor(viewport);
+   setAtLatest(followLatest.current);
+  }
+  adjustedScrollTop.current=null;
   if(scrollTop<=80&&!loadError)void loadEarlier();
  }}>
  <div className="message-list">
@@ -373,12 +404,15 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   const canReply=room?.currentState.maySendEvent(sdk.EventType.RoomMessage,userId);
   const canReact=room?.currentState.maySendEvent(sdk.EventType.Reaction,userId);
   const openActions=(anchor:ActionAnchor,targetId=id)=>{if(targetId){setExpandedReactions(false);setOpenMenu({...anchor,id:targetId})}};
-  const actionButton=(targetId:string,label:string,className:string)=><IconButton className={className} icon="overflow" label={label} size={18}
-    aria-expanded={openMenu?.id===targetId} onClick={event=>{
-     if(openMenu?.id===targetId){setOpenMenu(null);return}
-     const trigger=event.currentTarget,rect=trigger.getBoundingClientRect();
-     openActions({trigger,x:rect.left,y:rect.bottom+4},targetId);
-    }}/>;
+  function actionTarget(element:EventTarget|null){
+   const tile=element instanceof Element?element.closest<HTMLElement>('.visual-message-item[data-event-id]'):null;
+   return {tile,target:albumItems?.find(item=>item.getId()===tile?.dataset.eventId)??event};
+  }
+  const ownReaction=(key:string)=>reactions.find(reaction=>reaction.getRelation()?.key===key&&reaction.getSender()===userId);
+  const react=(key:string)=>{
+   const mine=ownReaction(key);
+   if(id&&!busy&&(!mine||mine.getId()&&!mine.status))onReact(id,key,mine?.getId());
+  };
   const selectedText=()=>!!window.getSelection()?.toString();
   const plainBody=messageBody(event);
   const comparableBody=visual?plainBody:content.body;
@@ -390,44 +424,57 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
    {originalSender&&<strong>{room?.getMember(originalSender)?.name??originalSender}</strong>}
    <span>{original?messageBody(original):'Перейти к исходному сообщению'}</span>
   </button>:null;
-  const body=showBody?<p>{links.length?plainBody.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,index)=>{
+  const bodyParts=showBody&&isText&&!event.isRedacted()&&content.format==='org.matrix.custom.html'?inlineEmotes(content.formatted_body):null;
+  const standaloneEmoji=showBody&&isText&&!attachmentKind&&!event.isRedacted()&&
+   (bodyParts?bodyParts.filter(part=>typeof part!=='string'||part.trim()).length===1:singleUnicodeEmoji.test(plainBody.trim()));
+  const renderLinks=(value:string)=>links.length?value.split(/(https?:\/\/[^\s<>"']+)/gi).map((part,index)=>{
    const url=links.find(link=>part.startsWith(link)&&part.replace(/[),.!?;\]]+$/,'')===link);
    return url?<React.Fragment key={index}><a href={url} target="_blank" rel="noreferrer">{url}</a>{part.slice(url.length)}</React.Fragment>:part;
-  }):plainBody}</p>:null;
+  }):value;
+  const body=showBody?<p>{bodyParts?bodyParts.map((part,index)=>typeof part==='string'?
+   <React.Fragment key={index}>{renderLinks(part)}</React.Fragment>:<MatrixEmoticon key={index} name={part.name} mxc={part.url}/>):renderLinks(plainBody)}</p>:null;
   const stamp=<small className="message-stamp" data-edited={!!event.replacingEventId()}>{event.replacingEventId()&&'изменено · '}{messageTime.format(stampEvent.getTs())}{sent&&<span aria-label={read?'Прочитано':'Отправлено'} title={read?'Прочитано':'Отправлено'}> <Icon name={read?'checks':'check'}/></span>}</small>;
   const emptyAlbumTail=albumTail&&!author&&!quote&&!body&&!reactionKeys.length&&!event.status;
   return <React.Fragment key={event.getId()}>
    {(!previous||messageDay.format(previous.getTs())!==day)&&<div className="message-day">{day}</div>}
    {event===firstUnread&&<div className="message-day unread-divider">Непрочитанные</div>}
-   <div className={own?'message-row mine':'message-row'} hidden={emptyAlbumTail} data-grouped={grouped} data-album={paired?album?.id:undefined}>
+   <div className={own?'message-row mine':'message-row'} hidden={emptyAlbumTail} data-grouped={grouped} data-album={paired?album?.id:undefined}
+    onMouseDown={mouse=>{
+     if(canAct&&canReply&&!busy&&mouse.button===0&&mouse.detail===2&&!interactive(mouse.target)&&mouse.target instanceof Node&&mouse.currentTarget.contains(mouse.target))mouse.preventDefault();
+    }}
+    onDoubleClick={click=>{
+     if(click.defaultPrevented||!canAct||!canReply||busy||interactive(click.target)||!(click.target instanceof Element)||!click.currentTarget.contains(click.target))return;
+     const bubble=click.currentTarget.querySelector('article')?.getBoundingClientRect();
+     if(!bubble||click.clientY<bubble.top||click.clientY>=bubble.bottom)return;
+     const {target}=actionTarget(click.target);
+     if(canActOn(target))onReply(target);
+    }}>
     {!own&&sender&&(grouped?<span className="avatar-space" aria-hidden="true"/>:
      <button className="sender-avatar" type="button" aria-label={`Профиль ${name}`} onClick={event=>onProfile(sender,event.currentTarget)}>
       <Avatar {...userPresentation(client,room,sender)}/>
      </button>)}
-   <article data-event-id={albumTail?undefined:id} data-search-target={!albumTail&&!!selected&&selected.id===id} className={own?'own':''} data-sticker={sticker} data-circle={circle} data-visual-media={visual} data-text={isText&&!attachmentKind} data-album-part={paired&&!albumLead}
+   <article data-event-id={albumTail?undefined:id} data-search-target={!albumTail&&!!selected&&selected.id===id} className={own?'own':''} data-sticker={sticker} data-circle={circle} data-visual-media={visual} data-text={isText&&!attachmentKind&&!standaloneEmoji} data-standalone-emoji={standaloneEmoji} data-album-part={paired&&!albumLead}
     tabIndex={canAct?0:undefined} aria-keyshortcuts={canAct?'ContextMenu Shift+F10':undefined}
     onKeyDown={key=>{
-     if(canAct&&contextKey(key)&&!key.defaultPrevented&&!(key.target instanceof Element&&key.target.closest('a,input,textarea,select,audio,video'))){
-      key.preventDefault();
-      const rect=key.currentTarget.getBoundingClientRect();
-      openActions({trigger:key.currentTarget,x:rect.left+12,y:rect.top+20});
-     }
+     if(!canAct||!contextKey(key)||key.defaultPrevented||!(key.target instanceof Element)||!key.currentTarget.contains(key.target)||key.target.closest('a,input,textarea,select,audio,video'))return;
+     const {tile,target}=actionTarget(key.target);
+     if(!canActOn(target))return;
+     key.preventDefault();
+     const trigger=tile??key.currentTarget,rect=trigger.getBoundingClientRect();
+     openActions({trigger,x:rect.left+12,y:rect.top+20},target.getId());
     }}
     onContextMenu={menu=>{
-     if(!canAct||menu.defaultPrevented||selectedText()||menu.target instanceof Element&&menu.target.closest('a,input,textarea,select,audio,video'))return;
+     if(!canAct||menu.defaultPrevented||selectedText()||!(menu.target instanceof Element)||!menu.currentTarget.contains(menu.target)||menu.target.closest('a,input,textarea,select,audio,video'))return;
+     const {tile,target}=actionTarget(menu.target);
+     if(!canActOn(target))return;
      menu.preventDefault();
-     openActions({trigger:menu.currentTarget,x:menu.clientX,y:menu.clientY});
+     openActions({trigger:tile??menu.currentTarget,x:menu.clientX,y:menu.clientY},target.getId());
     }}
     onPointerDown={pointer=>{if(canAct)longPress.start(pointer,openActions)}}
     onPointerMove={longPress.move} onPointerUp={longPress.cancel} onPointerCancel={longPress.cancel}
-    onDoubleClick={click=>{
-     if(!click.defaultPrevented&&canAct&&canReply&&!busy&&!selectedText()&&click.target instanceof Element&&!click.target.closest('p,button,a,.event-attachment,.message-sender'))onReply(event);
-    }}>
+    >
     {visual?<VisualMessage client={client} items={albumLead?albumItems!:[event]} header={author||quote?<>{author}{quote}</>:null}
-     caption={body} stamp={stamp} selectedId={selected?.id} albumActions={(item,itemIndex)=>{
-      const itemId=item.getId();
-      return itemId&&canActOn(item)?actionButton(itemId,`Действия с вложением ${itemIndex+1}`,'album-item-actions'):null;
-     }}/>:<>
+     caption={body} stamp={stamp} selectedId={selected?.id}/>:<>
      {author}{quote}{body}
      {albumLead?<div className="album-grid">{albumItems!.map(item=><Attachment key={item.getId()} event={item} client={client}/>)}</div>:
       !paired&&attachmentKind&&<Attachment event={event} client={client} openStickerPack={sticker?()=>onStickerPack(event):undefined}/>}
@@ -435,10 +482,6 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
     <div className="message-meta" data-hide-empty={visual||albumTail}>
      <div className="message-meta-actions">
      {canAct&&id&&(()=>{
-      function react(key:string){
-       const mine=reactions.find(reaction=>reaction.getRelation()?.key===key&&reaction.getSender()===userId);
-       if(!mine||mine.getId()&&!mine.status)onReact(id!,key,mine?.getId());
-      }
       function choose(action:()=>void){
        openMenu?.trigger.focus({preventScroll:true});
        setOpenMenu(null);
@@ -450,17 +493,20 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
         const mine=matching.some(reaction=>reaction.getSender()===userId);
         const senders=[...new Set(matching.map(reaction=>reaction.getSender()).filter((id):id is string=>!!id))];
         return <button key={key} className="reaction-chip" type="button" disabled={busy||!canReact&&!mine}
-         aria-pressed={mine} aria-label={`Реакция ${key}, ${matching.length}`} onClick={()=>react(key)}><span aria-hidden="true">{key.startsWith('mxc://')?<Avatar name="☺" mxc={key}/>:key}</span>{showReactionAvatars&&senders.length>0?<span className="reaction-avatars">{senders.map(id=><Avatar key={id} {...userPresentation(client,room,id)}/>)}</span>:<span>{matching.length}</span>}</button>;
+         aria-pressed={mine} aria-label={`Реакция ${key}, ${matching.length}`} onClick={()=>react(key)}><span aria-hidden="true">{isMxc(key)?<MatrixEmoticon name="☺" mxc={key}/>:key}</span>{showReactionAvatars&&senders.length>0?<span className="reaction-avatars">{senders.map(id=><Avatar key={id} {...userPresentation(client,room,id)}/>)}</span>:<span>{matching.length}</span>}</button>;
        })}
-       {openMenu?.id===id&&<ContextActions anchor={openMenu} close={()=>setOpenMenu(null)} label="Действия с сообщением">
+       {openMenu?.id===id&&<ContextActions key={expandedReactions?'emoji':'actions'} anchor={openMenu} close={()=>setOpenMenu(null)} label="Действия с сообщением">
+         {canReact&&expandedReactions?<ReactionEmojiPicker packs={savedPacks} disabled={busy} pressed={key=>!!ownReaction(key)}
+          onSelect={key=>choose(()=>react(key))} onBack={()=>setExpandedReactions(false)}/>:<>
          {canReply&&<button type="button" onClick={()=>choose(()=>onReply(event))}><Icon name="reply"/>Ответить</button>}
-         {canReact&&<div className="reaction-options" aria-label="Реакции">{(expandedReactions?moreReactions:quickReactions).map(key=><button key={key} type="button" disabled={busy} aria-label={`Реакция ${key}`} aria-pressed={reactions.some(reaction=>reaction.getRelation()?.key===key&&reaction.getSender()===userId)} onClick={()=>choose(()=>react(key))}>{key}</button>)}<button className="expand-reactions" type="button" aria-expanded={expandedReactions} aria-label={expandedReactions?"Свернуть реакции":"Ещё реакции"} onClick={()=>setExpandedReactions(value=>!value)}><Icon name="down"/></button></div>}
+         {canReact&&<div className="reaction-options" aria-label="Реакции">{quickReactions.map(key=><button key={key} type="button" disabled={busy} aria-label={`Реакция ${key}`} aria-pressed={!!ownReaction(key)} onClick={()=>choose(()=>react(key))}>{key}</button>)}<button className="expand-reactions" type="button" aria-expanded={false} aria-label="Ещё реакции" onClick={()=>setExpandedReactions(true)}><Icon name="down"/></button></div>}
          <button type="button" onClick={()=>choose(()=>onAction('copy',event))}><Icon name="copy"/>Копировать текст</button>
          {event.replyEventId&&<button type="button" onClick={()=>choose(()=>void jumpById(event.replyEventId!))}><Icon name="reply"/>К оригиналу</button>}
          {canPin&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('pin',event))}><Icon name={pins.includes(id)?'unpin':'pin'}/>{pins.includes(id)?'Открепить':'Закрепить сообщение'}</button>}
          {isText&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('forward',event))}><Icon name="forward"/>Переслать</button>}
          {canReply&&own&&isText&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('edit',event))}><Icon name="edit"/>Изменить</button>}
          {canDelete&&<button className="danger-action" type="button" disabled={busy} onClick={()=>choose(()=>onAction('delete',event))}><Icon name="trash"/>Удалить</button>}
+         </>}
        </ContextActions>}
       </>;
      })()}
@@ -469,7 +515,8 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
      </div>
      {!visual&&!albumTail&&stamp}
     </div>
-   {canAct&&id&&!albumTail&&actionButton(id,'Действия с сообщением','message-more')}
+   {canAct&&canReact&&!own&&!albumTail&&<button className="message-quick-reaction" type="button" disabled={busy}
+    aria-label="Быстрая реакция: сердце" aria-pressed={!!ownReaction(fastReaction)} onClick={()=>react(fastReaction)}>{fastReaction}</button>}
    </article>
    </div>
   </React.Fragment>;
@@ -486,18 +533,19 @@ function App(){
  const [attachments,setAttachments]=useState<Record<string,PendingFile[]>>({});
  const [uploading,setUploading]=useState(false);
  const [fileDrag,setFileDrag]=useState(false);
- function addFiles(id:string,files:File[]){
+ function addFiles(id:string,files:File[],pickerGif?:PickerGif){
   if(!id||!files.length)return;
   const media=files.filter(file=>/^(image|video)\//.test(file.type));
   const albumId=media.length>=2&&media.length<=999?crypto.randomUUID().slice(0,8):null;
   let index=0;
   const items=files.map(file=>({
-   file,id:crypto.randomUUID(),caption:'',
+   file,id:crypto.randomUUID(),caption:'',pickerGif,
    album:albumId&&media.includes(file)?{id:albumId,index:++index,count:media.length}:undefined,
   }));
   setAttachments(current=>({...current,[id]:[...(current[id]??[]),...items]}));
  }
  const [emojiOpen,setEmojiOpen]=useState(false);
+ const [mediaTab,setMediaTab]=useState<MediaTab>('emoji');
  const [selectedSticker,setSelectedSticker]=useState<sdk.MatrixEvent>();
  const [videoRoom,setVideoRoom]=useState('');
  const [recordMode,setRecordMode]=useState<'voice'|'video'>('voice');
@@ -561,14 +609,8 @@ function App(){
  useEffect(()=>{
   if(action&&!actionDialog.current?.open)actionDialog.current?.showModal();
  },[action]);
- const composerInput=useRef<HTMLTextAreaElement>(null);
+ const composerInput=useRef<ComposerInputHandle>(null);
  const [drafts,setDrafts]=useState<Drafts>({});
- useLayoutEffect(()=>{
-  const input=composerInput.current;
-  if(!input)return;
-  input.style.height='auto';
-  input.style.height=Math.min(148,input.scrollHeight+2)+'px';
- });
  const [theme,setTheme]=useState<'light'|'dark'>(()=>readTheme());
  useEffect(()=>{
   try {
@@ -579,6 +621,7 @@ function App(){
  },[theme]);
  const [session,setSession]=useState<Session|null>(null),[client,setClient]=useState<sdk.MatrixClient|null>(null),[owned,setOwned]=useState(false);
  const [status,setStatus]=useState('Подключение…'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[,refresh]=useState(0);
+ const savedPacks=useSavedPacks(client,client?.isInitialSyncComplete()===true);
  const running=useRef(false);
  const loginRecovery=useRef<{session:Session;password:string}|null>(null);
  const [recovering,setRecovering]=useState(false);
@@ -803,7 +846,7 @@ function App(){
  </nav>
  <div className="account-bar"><button id="open-profile" className="account" type="button" aria-label="Профиль" title="Профиль" aria-current={view==='profile'} disabled={!client} onClick={()=>profile.open('profile','open-profile')}><Avatar own name={displayName} mxc={ownAvatar} identity={session.userId}/><span className="room-info"><strong>{displayName}</strong><small>Профиль и настройки</small></span><Icon name="chevron" size={17}/></button></div>
  </div>
- {!profile.page&&<ChatListResize {...chatList}/>}
+ <ChatListResize {...chatList} ownProfile={!!profile.page}/>
  {profile.page&&client&&<ProfileWorkspace client={client} session={session} nav={profile} name={displayName} mxc={ownAvatar}
   chooseRoom={selectRoom} onUpdate={patch=>setOwnProfile(current=>({...current,...patch}))}
   logout={async()=>{
@@ -860,8 +903,8 @@ function App(){
    }}/>
   </div>}
  </header>}
- <Timeline key={'timeline:'+roomId} room={room} client={client} userId={session.userId} status={status} busy={busy} searchOpen={searchOpen} setSearchOpen={setSearchOpen} closeSearch={closeSearch} jumpRequest={jumpRequest}
- onStickerPack={event=>{setSelectedSticker(event);setEmojiOpen(true)}}
+ <Timeline key={'timeline:'+roomId} room={room} client={client} userId={session.userId} status={status} busy={busy} searchOpen={searchOpen} setSearchOpen={setSearchOpen} closeSearch={closeSearch} jumpRequest={jumpRequest} savedPacks={savedPacks}
+ onStickerPack={event=>{setSelectedSticker(event);setMediaTab('sticker');setEmojiOpen(true)}}
  onProfile={(id,trigger)=>openDetails({kind:'user',userId:id},trigger)}
  onRetry={event=>run(async()=>{if(client&&room){await client.resendEvent(event,room);const body=event.getContent().body;if(typeof body==='string'&&event.getContent().msgtype===sdk.MsgType.Text)updateDraft(roomId,'',body)}})}
  onAction={(kind,event)=>{
@@ -895,41 +938,40 @@ function App(){
  {client&&canWrite&&room&&<PendingAttachments key={'attachments:'+roomId} client={client} room={room} items={attachments[roomId]??[]} busy={busy||uploading} reply={reply}
   update={(id,caption)=>setAttachments(current=>({...current,[roomId]:(current[roomId]??[]).map(item=>item.id===id?{...item,caption}:item)}))}
   remove={id=>setAttachments(current=>({...current,[roomId]:(current[roomId]??[]).filter(item=>item.id!==id)}))}
-  onBusy={setUploading} consumeReply={()=>setReplies(current=>current[roomId]===reply?{...current,[roomId]:undefined}:current)}/>}
+  onBusy={setUploading} onSent={item=>{if(item.pickerGif)rememberPickerGif(session.userId,item.pickerGif)}} consumeReply={()=>setReplies(current=>current[roomId]===reply?{...current,[roomId]:undefined}:current)}/>}
  <div className="composer-dock glass" hidden={!canWrite}>
  {canWrite&&room&&<form id="message-composer" className="composer" onSubmit={e=>{e.preventDefault();run(async()=>{if(!text.trim()||busy||uploading)return;const replyId=reply?.getId();
+ const message={msgtype:sdk.MsgType.Text as const,...packMessage(text,savedPacks)};
  if(replyId){
-  await client!.sendMessage(roomId,{msgtype:sdk.MsgType.Text,body:text,'m.relates_to':{'m.in_reply_to':{event_id:replyId}}});
+  await client!.sendMessage(roomId,{...message,'m.relates_to':{'m.in_reply_to':{event_id:replyId}}});
   setReplies(current=>current[roomId]===reply?{...current,[roomId]:undefined}:current);
  }else{
-  await client!.sendTextMessage(roomId,text);
+  await client!.sendMessage(roomId,message);
  }
+ if(mediaTab==='emoji')setEmojiOpen(false);
  updateDraft(roomId,'',text)})}}>
  <label className="attach icon-button" title="Прикрепить файл"><Icon name="clip" size={22}/><input aria-label="Прикрепить файлы" type="file" multiple onChange={event=>{addFiles(roomId,Array.from(event.target.files??[]));event.target.value=''}}/></label>
- <textarea ref={composerInput} aria-label="Сообщение" placeholder="Сообщение" rows={1} value={text}
- onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length){event.preventDefault();addFiles(roomId,files)}}}
- onChange={e=>updateDraft(roomId,e.target.value)} onKeyDown={event=>{
-  if(event.key==='Enter'&&!event.shiftKey&&!event.nativeEvent.isComposing&&event.keyCode!==229){
-   event.preventDefault();
-   event.currentTarget.form?.requestSubmit();
+ <ComposerInput key={roomId} ref={composerInput} value={text} packs={savedPacks}
+  onFiles={files=>addFiles(roomId,files)} onChange={value=>updateDraft(roomId,value)}
+  onTyping={()=>{if(emojiOpen&&mediaTab==='emoji')setEmojiOpen(false)}}/>
+ <button type="button" className="icon-button" aria-label="Медиапанель" title="Эмодзи, стикеры и GIF" aria-expanded={emojiOpen} onClick={event=>{
+  setSelectedSticker(undefined);
+  if(!emojiOpen){
+   setMediaTab('emoji');
+   if(event.nativeEvent instanceof PointerEvent&&event.nativeEvent.pointerType==='mouse')composerInput.current?.focus();
   }
- }}/>
- <button type="button" className="icon-button" aria-label="Медиапанель" title="Эмодзи, стикеры и GIF" aria-expanded={emojiOpen} onClick={()=>{setSelectedSticker(undefined);setEmojiOpen(!emojiOpen)}}><Icon name={emojiOpen?'keyboard':'emoji'} size={22}/></button>
+  setEmojiOpen(!emojiOpen);
+ }}><Icon name={emojiOpen?'keyboard':'emoji'} size={22}/></button>
  {room.hasEncryptionStateEvent()&&!text.trim()&&<IconButton icon={recordMode==='voice'?'videoNote':'mic'} size={19} className="record-mode" label={recordMode==='voice'?'Переключить на видеосообщение':'Переключить на голосовое'} onClick={()=>setRecordMode(mode=>mode==='voice'?'video':'voice')}/>}</form>}
  {canWrite&&!!text.trim()&&<IconButton icon="send" className="send-button" label="Отправить" variant="primary" type="submit" form="message-composer" disabled={uploading} busy={busy}/>}
- {emojiOpen&&client&&room&&<ComposerMedia key={'media:'+roomId+':'+(selectedSticker?.getId()??'picker')} selectedSticker={selectedSticker} client={client} room={room} busy={busy||uploading} close={()=>{setEmojiOpen(false);requestAnimationFrame(()=>composerInput.current?.focus())}}
-  stageFile={file=>addFiles(roomId,[file])}
+ {emojiOpen&&client&&room&&<ComposerMedia tab={mediaTab} onTabChange={setMediaTab} key={'media:'+roomId+':'+(selectedSticker?.getId()??'picker')} selectedSticker={selectedSticker} client={client} room={room} saved={savedPacks} busy={busy||uploading} close={()=>{setEmojiOpen(false);requestAnimationFrame(()=>composerInput.current?.focus())}}
+  stageFile={(file,gif)=>addFiles(roomId,[file],gif)}
+  onBackspace={()=>composerInput.current?.backspace()}
   sendSticker={sticker=>void run(async()=>{
    await client.sendEvent(roomId,sdk.EventType.Sticker,{body:sticker.name,url:sticker.url,info:sticker.info,...(sticker.pack?{[stickerPackField]:sticker.pack}:{})});
-   setEmojiOpen(false);
+   rememberPickerSticker(session.userId,sticker.url);setEmojiOpen(false);
   })}
-  insertEmoji={emoji=>{
-   const field=composerInput.current;
-   if(!field)return;
-   const start=field.selectionStart;
-   updateDraft(roomId,text.slice(0,start)+emoji+text.slice(field.selectionEnd));
-   requestAnimationFrame(()=>{field.focus();field.setSelectionRange(start+emoji.length,start+emoji.length)});
-  }}/>}
+  insertEmoji={emoji=>composerInput.current?.insert(emoji)}/>}
  {visibleVideo&&room&&client&&<VideoNote key={'video:'+roomId} client={client} roomId={roomId} close={()=>setVideoRoom('')}/>}
  {canWrite&&room&&client&&<VoiceRecorder key={'voice:'+roomId} client={client} roomId={roomId} encrypted={room.hasEncryptionStateEvent()} idleHidden={!!text.trim()||visibleVideo} videoMode={recordMode==='video'&&room.hasEncryptionStateEvent()} onVideo={()=>setVideoRoom(roomId)}/>}
  </div>

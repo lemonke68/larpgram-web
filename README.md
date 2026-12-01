@@ -2,16 +2,14 @@
 
 Десктопный веб-клиент Larpgram. В общем checkout `element-fork` план выпуска и журнал приёмки находятся в соседнем каталоге `docs/`. [Источники иконок Android](ANDROID-ICONS.md).
 
+Production serves release `8908b95` at [larpgram.mango-kokos.ru](https://larpgram.mango-kokos.ru/). In the parent checkout, `docs/WEB-PLAN.md` tracks the next tasks and `docs/STATUS.md` records deployments and acceptance checks.
+
 ## Запуск
 
 Node >=22, `npm ci`, `npm run dev`. Открыть http://127.0.0.1:5173/.
 `npm run build` — TypeScript и production-сборка; `npm test` проверяет escrow, cross-signing, голосовые и выбор режима звонка.
 
-Vite проксирует /account и /escrow на push.mango-kokos.ru, /_matrix на
-matrix.mango-kokos.ru. Привязка dev-сервера только к loopback. Прокси нужны:
-живой account preflight не возвращает Access-Control-Allow-Origin.
-Для production нужно отдельно настроить эти same-origin маршруты либо узкий CORS.
-Один dist без маршрутов API недостаточен.
+The loopback Vite server proxies `/account`, `/escrow`, `/_matrix`, and `/gif-proxy`. Production Nginx serves the static build and proxies the same API routes on the app origin. It also serves Matrix discovery through `/.well-known/matrix/client`.
 
 ## Реализовано в клиенте
 
@@ -27,12 +25,12 @@ matrix.mango-kokos.ru. Привязка dev-сервера только к loopb
 Чаты с догрузкой истории, локальными черновиками по комнатам, текстом и зашифрованными файлами. При скачивании проверяется хэш. В едином профиле доступны редактор, «Избранное» через Matrix account data и отдельные экраны настроек, в том числе аккаунт, уведомления и устройства.
 Выход через account/sessions/end с последующей очисткой локальных SDK stores.
 
-Папки Matrix находятся слева от списка чатов, архив открывается кнопкой рядом с «+».
+Matrix folders appear above the chat list. The Archive button sits next to New Chat, and the list can be resized.
 В ленте есть отдельные дорожки для голосовых и музыки. Верхний плеер сохраняет
 воспроизведение при смене чата и открывает очередь из загруженных треков исходной
 комнаты. Плеер распознаёт FLAC в аудиособытиях и вложениях с расширением файла.
 Нажатие на стикер открывает доступный набор по дескриптору события или по MXC.
-В панели чата действия видны сразу, категории вложений прокручиваются по горизонтали.
+The chat header opens the contact profile and shared media. Chat actions are in the overflow menu. The contact gallery shows categories with available content and discovers additional categories as it loads older history. Photo and video messages place captions below the media. Visual albums share one delivery indicator, and video notes play inline and expand during playback.
 Голосовые: запись (MediaRecorder, ogg/opus → webm/opus → mp4), отмена, предпрослушивание
 с волной, лимит 5 минут, остановка при отключении микрофона, шифрованная отправка
 m.audio с MSC3245 voice и MSC1767 audio (duration, waveform MSC3246 0..1024 — тот же
@@ -45,8 +43,7 @@ m.audio с MSC3245 voice и MSC1767 audio (duration, waveform MSC3246 0..1024 �
 rsync component/dist). Шим `src/matrixrtc-shim.ts` добавляет
 guard isLivekitTransportConfig и адаптирует joinRTCSession/leaveRoomSession к join/leave на той же сессии. Vite подставляет шим для matrix-js-sdk/lib/matrixrtc. Компонент
 собран против develop-снимка js-sdk 42.2.0, а у нас релиз 45.0.0 с новой
-структурой транспортов. Кнопки Аудио/Видео в шапке чата, intent по
-DM/группе и наличию активного звонка, индикатор «идёт звонок» в списке чатов.
+структурой транспортов. Start audio calls from the chat header and video calls from its overflow menu. The call intent depends on the room and whether a call is already active.
 Транспорт: well-known org.matrix.msc4143.rtc_foci → livekit-jwt-service на
 matrix.mango-kokos.ru. Preflight обоих JWT-маршрутов для локального Web прошёл. На рабочем Synapse включён MSC4075 для доставки Android-уведомлений о звонках.
 
@@ -60,7 +57,9 @@ matrix.mango-kokos.ru. Preflight обоих JWT-маршрутов для лок
   неправильный пароль, другой AAD, повреждённый ciphertext и чрезмерная память отклоняются.
 - Браузер: экран входа отображается; во второй вкладке вход заблокирован.
 
-## Приёмка перед выпуском
+## Release and acceptance
+
+The 2026-11-29 production build passed all 14 tests. The signed-in production check covered the updated timeline and contact profile. Public HTTPS checks covered the HTML, assets, Matrix discovery and versions, account health, and GIF proxy.
 
 Владелец подтвердил входящий звонок Web → Android и обычные Android-уведомления.
 При тестировании двух аккаунтов на одном телефоне Larpgram может отфильтровать

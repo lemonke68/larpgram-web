@@ -2,9 +2,9 @@ import {useState,type ReactNode} from 'react';
 import type {MatrixClient,MatrixEvent} from 'matrix-js-sdk';
 import {Attachment,inlineMediaWidth} from './Attachment';
 
-export function VisualMessage({client,items,header,caption,stamp,selectedId,albumActions}:{
+export function VisualMessage({client,items,header,caption,stamp,selectedId}:{
   client:MatrixClient;items:MatrixEvent[];header?:ReactNode;caption?:ReactNode;stamp:ReactNode;
-  selectedId?:string;albumActions?:(event:MatrixEvent,index:number)=>ReactNode;
+  selectedId?:string;
 }){
   const [measuredWidth,setMeasuredWidth]=useState<number>();
   const album=items.length>1;
@@ -16,9 +16,8 @@ export function VisualMessage({client,items,header,caption,stamp,selectedId,albu
       {album?items.map((item,index)=>{
         const id=index>0?item.getId():undefined;
         return <div className="visual-message-item" key={item.getId()} data-event-id={id}
-          data-search-target={!!id&&selectedId===id} tabIndex={id?-1:undefined}>
+          data-search-target={!!id&&selectedId===id} tabIndex={id?0:undefined}>
           <Attachment client={client} event={item}/>
-          {index>0&&albumActions?.(item,index)}
         </div>;
       }):<Attachment client={client} event={items[0]} onInlineWidth={setMeasuredWidth}/>}
       {!caption&&stamp}
