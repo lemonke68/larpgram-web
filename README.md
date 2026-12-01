@@ -2,7 +2,7 @@
 
 Десктопный веб-клиент Larpgram. В общем checkout `element-fork` план выпуска и журнал приёмки находятся в соседнем каталоге `docs/`. [Источники иконок Android](ANDROID-ICONS.md).
 
-Production serves release `8908b95` at [larpgram.mango-kokos.ru](https://larpgram.mango-kokos.ru/). In the parent checkout, `docs/WEB-PLAN.md` tracks the next tasks and `docs/STATUS.md` records deployments and acceptance checks.
+The production client is available at [larpgram.mango-kokos.ru](https://larpgram.mango-kokos.ru/). In the parent checkout, `docs/WEB-PLAN.md` tracks the next tasks and `docs/STATUS.md` records deployments and acceptance checks.
 
 ## Запуск
 
