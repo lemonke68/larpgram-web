@@ -1492,3 +1492,72 @@ audio { max-width: 100%; }
   display: grid; place-items: center; min-width: 0; min-height: 34px; padding: 0; font-size: 23px;
 }
 .reaction-emoji-picker .media-picker-jumps img { width: 23px; height: 23px; }
+
+/* Broadcasts share a reading edge and have one footer per post or album. */
+.message-row[data-channel-post="true"] > article { position: relative; }
+.message-row[data-channel-post="true"] + .message-row[data-channel-post="true"] { margin-top: 6px; }
+.channel-comments-button { display: flex; width: 100%; gap: 9px; align-items: center; padding: 9px 10px; min-height: 38px; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--active); text-align: left; }
+.channel-comments-button > span:not(.channel-comment-avatars) { flex: 1; }
+.channel-comment-avatars { display: flex; padding-right: 4px; }
+.channel-comment-avatars .avatar { width: 21px; height: 21px; margin-right: -4px; font-size: 9px; }
+.channel-forward { position: absolute; inset: auto auto 4px calc(100% + 6px); display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; padding: 0; opacity: 0; }
+.message-row[data-channel-post="true"] article:is(:hover,:focus-within) .channel-forward { opacity: 1; }
+.channel-subscriber-bar { min-height: 42px; margin: 0 16px 10px; display: flex; align-items: center; justify-content: center; gap: 9px; }
+.channel-info-card { display: grid; padding: 4px 12px; margin: 0 0 14px; border-radius: 18px; background: var(--glass); border: 1px solid var(--line); }
+.channel-info-card > :is(div,button) { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 7px 3px; border: 0; border-radius: 0; background: transparent; text-align: left; }
+.channel-info-card > :not(:first-child) { border-top: 1px solid var(--line); }
+.channel-info-card > :is(div,button) > span { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.channel-info-card small, .channel-member-list small { display: block; opacity: .7; }
+.channel-info-notifications i { width: 30px; height: 17px; border-radius: 12px; background: var(--line); padding: 2px; }
+.channel-info-notifications i::before { content: ''; display: block; width: 13px; height: 13px; border-radius: 50%; background: currentColor; }
+.channel-info-notifications[aria-checked="true"] i { background: var(--accent); }
+.channel-info-notifications[aria-checked="true"] i::before { margin-left: auto; }
+.channel-settings { width: min(440px, calc(100vw - 24px)); }
+.channel-settings > header, .channel-edit-identity { display: flex; align-items: center; gap: 12px; }
+.channel-settings > header h2 { margin: 0; }
+.channel-settings > header { margin-bottom: 14px; }
+.channel-settings form, .channel-settings-content { display: grid; gap: 12px; }
+.channel-settings label:not(.channel-radio) { display: grid; gap: 5px; }
+.channel-settings textarea { min-height: 64px; resize: vertical; }
+.channel-settings-links, .channel-selected-reactions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.channel-settings-links > button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
+.channel-settings-links small { margin-left: auto; }
+.channel-settings fieldset { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 14px; padding: 12px; }
+.channel-settings .channel-radio { display: flex; align-items: center; gap: 8px; flex-direction: row; }
+.channel-settings .channel-radio input { width: auto; }
+.channel-member-list { list-style: none; padding: 0; }
+.channel-member-list li { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.channel-member-list li > span:not(.avatar) { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.conversation-layout:has(> .channel-thread) { position: relative; }
+.channel-thread { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-radius: 20px; overflow: hidden; }
+.channel-thread > .chat-header { position: static; display: flex; justify-content: flex-start; gap: 8px; }
+.channel-thread > .chat-header > strong { flex: 1; }
+.channel-thread-origin { padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.channel-thread-origin > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.channel-thread-timeline { flex: 1; min-height: 0; overflow-y: auto; padding: 12px clamp(10px, 3vw, 24px); }
+.channel-thread-post, .channel-comment > div { background: var(--glass); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.channel-thread-post { max-width: 440px; width: fit-content; margin-bottom: 12px; }
+.channel-comment { display: flex; gap: 8px; margin: 8px 0; align-items: end; }
+.channel-comment[data-own="true"] { flex-direction: row-reverse; }
+.channel-comment .avatar { width: 30px; height: 30px; }
+.channel-comment p, .channel-thread-post p { margin: 3px 0; }
+.channel-comment small { opacity: .7; }
+.channel-comment blockquote { margin: 4px 0; padding: 4px 7px; border-left: 2px solid var(--accent); }
+.channel-comment-composer { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; align-items: end; border-top: 1px solid var(--line); }
+.channel-comment-composer textarea { flex: 1; min-width: 0; padding: 10px; border-radius: 12px; }
+.channel-comment-reply { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.channel-comment-reply span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-thread-error { padding: 8px 12px; }
+@media (max-width: 630px) { .channel-forward { display: none; } }
+.channel-forwarded-label { display: block; color: var(--active); font-weight: 600; }
+.channel-receipt-count { display: inline-flex; gap: 3px; align-items: center; margin-inline-end: 6px; opacity: .8; }
+.channel-thread > .chat-header { padding: 8px 12px; }
+.channel-thread-origin { text-align: left; background: var(--glass); }
+.channel-thread-timeline { display: flex; flex-direction: column; align-items: flex-start; }
+.channel-thread-timeline > * { flex-shrink: 0; }
+.channel-thread-timeline > .channel-thread-post { margin-top: auto; }
+.channel-thread-timeline > .message-day { align-self: center; }
+.channel-comment { align-self: stretch; }
+.channel-comment-composer textarea, .channel-settings textarea { color: var(--text); font: inherit; background: var(--glass); border: 1px solid var(--line); }
+.channel-comment-composer textarea { resize: vertical; }
+.message-row[data-channel-post="true"] .channel-comments-button { border-inline: 0; border-bottom: 0; border-radius: 0 0 12px 12px; padding-inline: 9px; }

@@ -34,7 +34,7 @@ export async function start(s:Session,onChange:()=>void){
  c.on(sdk.ClientEvent.AccountData,onChange);
  c.on(sdk.UserEvent.AvatarUrl,onChange);
  c.on(sdk.UserEvent.DisplayName,onChange);
- await c.startClient({initialSyncLimit:40});return c;
+ await c.startClient({initialSyncLimit:40,threadSupport:true});return c;
 }
 export function waitForInitialSync(client:sdk.MatrixClient,signal:AbortSignal):Promise<void>{
  if(signal.aborted)return Promise.reject(signal.reason);

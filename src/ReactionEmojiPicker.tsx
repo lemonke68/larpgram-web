@@ -4,8 +4,8 @@ import {Icon} from './Icon';
 import {packImages,type ImagePack} from './imagePacks';
 import {emojiGroups} from './mediaEmojiGroups';
 
-export function ReactionEmojiPicker({packs,onSelect,onBack,pressed,disabled}:{
- packs:ImagePack[];onSelect:(key:string)=>void;onBack:()=>void;pressed:(key:string)=>boolean;disabled:boolean;
+export function ReactionEmojiPicker({packs,onSelect,onBack,pressed,disabled,allowed}:{
+ packs:ImagePack[];allowed?:string[];onSelect:(key:string)=>void;onBack:()=>void;pressed:(key:string)=>boolean;disabled:boolean;
 }){
  const [query,setQuery]=useState('');
  const [active,setActive]=useState('');
@@ -16,7 +16,7 @@ export function ReactionEmojiPicker({packs,onSelect,onBack,pressed,disabled}:{
    }));
    return items.length?[{id:'pack-'+index,name:pack.pack?.display_name??'Набор эмодзи',items}]:[];
  });
- const sections=[
+ const sections=allowed?[{id:"channel",name:"Реакции канала",items:allowed.map(key=>({id:key,key,name:key,search:key,custom:key.startsWith("mxc://")}))}]:[
   ...emojiGroups.map(group=>({id:group.id,name:group.name,items:group.items.map(item=>({
    id:item.emoji,key:item.emoji,name:item.name,search:item.name,custom:false,
   }))})),
@@ -36,7 +36,7 @@ export function ReactionEmojiPicker({packs,onSelect,onBack,pressed,disabled}:{
  return <section className="reaction-emoji-picker" aria-label="Выбор эмодзи для реакции">
   <div className="reaction-emoji-head">
    <button type="button" aria-label="Свернуть реакции" onClick={onBack}><Icon name="down" size={18}/></button>
-   {packSections.length>0&&<div className="media-picker-jumps" aria-label="Наборы эмодзи">
+   {!allowed&&packSections.length>0&&<div className="media-picker-jumps" aria-label="Наборы эмодзи">
     {packSections.map(section=><button type="button" key={section.id} title={section.name} aria-label={section.name}
      aria-current={!term&&active===section.id?'true':undefined} onClick={()=>jump(section.id)}>
      <MatrixEmoticon name="" mxc={section.items[0].key}/></button>)}

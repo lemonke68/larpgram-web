@@ -19,8 +19,8 @@ function editorText(root:ParentNode):string{
  return text;
 }
 
-export function ComposerInput({ref,value,packs,onChange,onTyping,onFiles}:{
- ref:Ref<ComposerInputHandle>;value:string;packs:ImagePack[];onChange:(value:string)=>void;onTyping:()=>void;onFiles:(files:File[])=>void;
+export function ComposerInput({ref,value,packs,onChange,onTyping,onFiles,label="Сообщение"}:{
+ ref:Ref<ComposerInputHandle>;label?:string;value:string;packs:ImagePack[];onChange:(value:string)=>void;onTyping:()=>void;onFiles:(files:File[])=>void;
 }){
  const field=useRef<HTMLDivElement>(null);
  const savedSelection=useRef<Range|null>(null);
@@ -104,8 +104,8 @@ export function ComposerInput({ref,value,packs,onChange,onTyping,onFiles}:{
 
  useImperativeHandle(ref,()=>({focus,insert:text=>edit('insertHTML',text),backspace:()=>edit('delete')}));
 
- return <div ref={field} className="composer-input" role="textbox" aria-label="Сообщение" aria-multiline="true"
-  data-empty={!value} data-placeholder="Сообщение" contentEditable suppressContentEditableWarning
+ return <div ref={field} className="composer-input" role="textbox" aria-label={label} aria-multiline="true"
+  data-empty={!value} data-placeholder={label} contentEditable suppressContentEditableWarning
   onBlur={event=>{
    const selection=window.getSelection();
    const range=selection?.rangeCount?selection.getRangeAt(0):null;

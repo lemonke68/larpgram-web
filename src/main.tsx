@@ -25,6 +25,9 @@ import {albumPart} from './albums';
 import {ComposerMedia,rememberPickerGif,rememberPickerSticker,type PickerGif,type MediaTab} from './ComposerMedia';
 import {ComposerInput,type ComposerInputHandle} from './ComposerInput';
 import {ReactionEmojiPicker} from './ReactionEmojiPicker';
+import {ChannelSettings,ReactionMark} from './ChannelSettings';
+import {ChannelComments,PostCommentsButton} from './ChannelComments';
+import {allowsReaction,canEditChannel,copyPostContent,discussionRoomId,forwardedField,observeChannelPosts,reactionPolicy} from './channels';
 import {inlineEmotes,isMxc,packMessage,useSavedPacks,type ImagePack} from './imagePacks';
 import {PendingAttachments,type PendingFile} from './PendingAttachments';
 import {readDrafts,writeDrafts,type Drafts} from './drafts';
@@ -80,12 +83,12 @@ function roomPreview(room:sdk.Room,direct:boolean){
  const names:Record<string,string>={'m.image':'Фото','m.video':'Видео','m.audio':'Аудиосообщение','m.file':'Файл'};
  const body=isSticker(event)?'Стикер':names[content.msgtype??'']||messageBody(event).trim()||'Вложение';
  const sender=event.getSender();
- const name=sender&&!direct?room.getMember(sender)?.name:null;
+ const name=sender&&!direct&&!isBroadcastRoom(room)?room.getMember(sender)?.name:null;
  return name?`${name}: ${body}`:body;
 }
 
 type MessageAction = 'edit'|'delete'|'forward';
-type TimelineAction = MessageAction|'pin'|'copy';
+type TimelineAction = MessageAction|'pin'|'copy'|'copy-link';
 
 function visibleMessageAnchor(viewport:HTMLDivElement){
  const rows=viewport.querySelectorAll<HTMLElement>('.message-list > .message-row:not([hidden])');
@@ -102,10 +105,10 @@ function visibleMessageAnchor(viewport:HTMLDivElement){
  return row?{row,offset:row.getBoundingClientRect().top-top}:null;
 }
 
-function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerPack,onRetry,busy,searchOpen,setSearchOpen,closeSearch,onProfile,jumpRequest,savedPacks}:{
+function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerPack,onRetry,busy,searchOpen,setSearchOpen,closeSearch,onProfile,jumpRequest,savedPacks,openComments}:{
  room:sdk.Room|null; client:sdk.MatrixClient|null; userId:string; status:string; onStickerPack:(event:sdk.MatrixEvent)=>void;
  onReply:(event:sdk.MatrixEvent)=>void; onAction:(kind:TimelineAction,event:sdk.MatrixEvent)=>void;
- onReact:(id:string,key:string,ownReaction?:string)=>void; onRetry:(event:sdk.MatrixEvent)=>void; busy:boolean; searchOpen:boolean; setSearchOpen:(open:boolean)=>void; closeSearch:()=>void; onProfile:(id:string,trigger:HTMLElement)=>void; jumpRequest:{id:string}|null; savedPacks:ImagePack[];
+ onReact:(id:string,key:string,ownReaction?:string)=>void; onRetry:(event:sdk.MatrixEvent)=>void; busy:boolean; searchOpen:boolean; setSearchOpen:(open:boolean)=>void; closeSearch:()=>void; onProfile:(id:string,trigger:HTMLElement)=>void; jumpRequest:{id:string}|null; savedPacks:ImagePack[]; openComments:(post:sdk.MatrixEvent,trigger:HTMLButtonElement)=>void;
 }){
  const scroll = useRef<HTMLDivElement>(null);
  const followLatest = useRef(true);
@@ -172,6 +175,9 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
  const events = messages.slice(-limit);
  const privateChat=!!client&&!!room&&!!roomPresentation(client,room,directPeers(client)).peer;
  const broadcast=!!room&&isBroadcastRoom(room);
+ const policy=broadcast?reactionPolicy(room):{mode:'all' as const,keys:[]};
+ const quickKeys=policy.mode==='selected'?[...policy.keys].slice(0,6):quickReactions;
+ const hoverReaction=allowsReaction(policy,fastReaction)?fastReaction:quickKeys.find(key=>allowsReaction(policy,key));
  const albumRuns=new Map<sdk.MatrixEvent,sdk.MatrixEvent[]>();
  for(let index=0;index<events.length;index++){
   const first=events[index];
@@ -373,7 +379,7 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   const name=member?.name||sender||'';
   const day=messageDay.format(event.getTs());
   const previous=events[index-1];
-  const grouped=event!==firstUnread&&previous?.getSender()===sender&&messageDay.format(previous.getTs())===day&&event.getTs()-previous.getTs()<300000;
+  const grouped=!broadcast&&event!==firstUnread&&previous?.getSender()===sender&&messageDay.format(previous.getTs())===day&&event.getTs()-previous.getTs()<300000;
   const content=event.getContent();
   const id=event.getId();
   const attachmentKind=mediaKind(event);
@@ -411,7 +417,7 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   const ownReaction=(key:string)=>reactions.find(reaction=>reaction.getRelation()?.key===key&&reaction.getSender()===userId);
   const react=(key:string)=>{
    const mine=ownReaction(key);
-   if(id&&!busy&&(!mine||mine.getId()&&!mine.status))onReact(id,key,mine?.getId());
+   if(id&&!busy&&(mine||canReact&&allowsReaction(policy,key))&&(!mine||mine.getId()&&!mine.status))onReact(id,key,mine?.getId());
   };
   const selectedText=()=>!!window.getSelection()?.toString();
   const plainBody=messageBody(event);
@@ -419,7 +425,9 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   const showBody=!sticker&&(!attachmentKind||!!content.filename&&comparableBody!==content.filename)&&
    (!album||!String(comparableBody).startsWith('larpgram-album-'))&&(!visual||typeof content.body==='string'&&!!plainBody.trim());
   const links=showBody&&(isText||visual)?messageLinks(event):[];
-  const author=!own&&!grouped&&name&&!privateChat?<strong className="message-sender">{name}</strong>:null;
+  const author=!broadcast&&!own&&!grouped&&name&&!privateChat?<strong className="message-sender">{name}</strong>:null;
+  const sourceName=content[forwardedField]?.name;
+  const forwarded=typeof sourceName==='string'&&sourceName.trim()?<small className="channel-forwarded-label">Переслано от {sourceName}</small>:null;
   const quote=event.replyEventId&&!event.isRedacted()?<button type="button" className="message-quote" onClick={()=>void jumpById(event.replyEventId!)}>
    {originalSender&&<strong>{room?.getMember(originalSender)?.name??originalSender}</strong>}
    <span>{original?messageBody(original):'Перейти к исходному сообщению'}</span>
@@ -433,12 +441,13 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
   }):value;
   const body=showBody?<p>{bodyParts?bodyParts.map((part,index)=>typeof part==='string'?
    <React.Fragment key={index}>{renderLinks(part)}</React.Fragment>:<MatrixEmoticon key={index} name={part.name} mxc={part.url}/>):renderLinks(plainBody)}</p>:null;
-  const stamp=<small className="message-stamp" data-edited={!!event.replacingEventId()}>{event.replacingEventId()&&'изменено · '}{messageTime.format(stampEvent.getTs())}{sent&&<span aria-label={read?'Прочитано':'Отправлено'} title={read?'Прочитано':'Отправлено'}> <Icon name={read?'checks':'check'}/></span>}</small>;
+  const receiptCount=broadcast&&stampId?room?.getReceiptsForEvent(stampEvent).filter(receipt=>receipt.type==='m.read').length:0;
+  const stamp=<small className="message-stamp" data-edited={!!event.replacingEventId()}>{event.replacingEventId()&&'изменено · '}{receiptCount? <span className="channel-receipt-count" aria-label={`Квитанции прочтения: ${receiptCount}`} title="Квитанции прочтения"><Icon name="eye" size={13}/>{receiptCount}</span>:null}{messageTime.format(stampEvent.getTs())}{sent&&!broadcast&&<span aria-label={read?'Прочитано':'Отправлено'} title={read?'Прочитано':'Отправлено'}> <Icon name={read?'checks':'check'}/></span>}</small>;
   const emptyAlbumTail=albumTail&&!author&&!quote&&!body&&!reactionKeys.length&&!event.status;
   return <React.Fragment key={event.getId()}>
    {(!previous||messageDay.format(previous.getTs())!==day)&&<div className="message-day">{day}</div>}
    {event===firstUnread&&<div className="message-day unread-divider">Непрочитанные</div>}
-   <div className={own?'message-row mine':'message-row'} hidden={emptyAlbumTail} data-grouped={grouped} data-album={paired?album?.id:undefined}
+   <div className={own&&!broadcast?'message-row mine':'message-row'} data-channel-post={broadcast} hidden={emptyAlbumTail} data-grouped={grouped} data-album={paired?album?.id:undefined}
     onMouseDown={mouse=>{
      if(canAct&&canReply&&!busy&&mouse.button===0&&mouse.detail===2&&!interactive(mouse.target)&&mouse.target instanceof Node&&mouse.currentTarget.contains(mouse.target))mouse.preventDefault();
     }}
@@ -449,11 +458,11 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
      const {target}=actionTarget(click.target);
      if(canActOn(target))onReply(target);
     }}>
-    {!own&&sender&&(grouped?<span className="avatar-space" aria-hidden="true"/>:
+    {!broadcast&&!own&&sender&&(grouped?<span className="avatar-space" aria-hidden="true"/>:
      <button className="sender-avatar" type="button" aria-label={`Профиль ${name}`} onClick={event=>onProfile(sender,event.currentTarget)}>
       <Avatar {...userPresentation(client,room,sender)}/>
      </button>)}
-   <article data-event-id={albumTail?undefined:id} data-search-target={!albumTail&&!!selected&&selected.id===id} className={own?'own':''} data-sticker={sticker} data-circle={circle} data-visual-media={visual} data-text={isText&&!attachmentKind&&!standaloneEmoji} data-standalone-emoji={standaloneEmoji} data-album-part={paired&&!albumLead}
+   <article data-event-id={albumTail?undefined:id} data-search-target={!albumTail&&!!selected&&selected.id===id} className={own&&!broadcast?'own':''} data-sticker={sticker} data-circle={circle} data-visual-media={visual} data-text={isText&&!attachmentKind&&!standaloneEmoji} data-standalone-emoji={standaloneEmoji} data-album-part={paired&&!albumLead}
     tabIndex={canAct?0:undefined} aria-keyshortcuts={canAct?'ContextMenu Shift+F10':undefined}
     onKeyDown={key=>{
      if(!canAct||!contextKey(key)||key.defaultPrevented||!(key.target instanceof Element)||!key.currentTarget.contains(key.target)||key.target.closest('a,input,textarea,select,audio,video'))return;
@@ -473,9 +482,9 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
     onPointerDown={pointer=>{if(canAct)longPress.start(pointer,openActions)}}
     onPointerMove={longPress.move} onPointerUp={longPress.cancel} onPointerCancel={longPress.cancel}
     >
-    {visual?<VisualMessage client={client} items={albumLead?albumItems!:[event]} header={author||quote?<>{author}{quote}</>:null}
+    {visual?<VisualMessage client={client} items={albumLead?albumItems!:[event]} header={author||forwarded||quote?<>{author}{forwarded}{quote}</>:null}
      caption={body} stamp={stamp} selectedId={selected?.id}/>:<>
-     {author}{quote}{body}
+     {author}{forwarded}{quote}{body}
      {albumLead?<div className="album-grid">{albumItems!.map(item=><Attachment key={item.getId()} event={item} client={client}/>)}</div>:
       !paired&&attachmentKind&&<Attachment event={event} client={client} openStickerPack={sticker?()=>onStickerPack(event):undefined}/>}
     </>}
@@ -492,18 +501,19 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
         const matching=reactions.filter(reaction=>reaction.getRelation()?.key===key);
         const mine=matching.some(reaction=>reaction.getSender()===userId);
         const senders=[...new Set(matching.map(reaction=>reaction.getSender()).filter((id):id is string=>!!id))];
-        return <button key={key} className="reaction-chip" type="button" disabled={busy||!canReact&&!mine}
+        return <button key={key} className="reaction-chip" type="button" disabled={busy||!mine&&(!canReact||!allowsReaction(policy,key))}
          aria-pressed={mine} aria-label={`Реакция ${key}, ${matching.length}`} onClick={()=>react(key)}><span aria-hidden="true">{isMxc(key)?<MatrixEmoticon name="☺" mxc={key}/>:key}</span>{showReactionAvatars&&senders.length>0?<span className="reaction-avatars">{senders.map(id=><Avatar key={id} {...userPresentation(client,room,id)}/>)}</span>:<span>{matching.length}</span>}</button>;
        })}
        {openMenu?.id===id&&<ContextActions key={expandedReactions?'emoji':'actions'} anchor={openMenu} close={()=>setOpenMenu(null)} label="Действия с сообщением">
-         {canReact&&expandedReactions?<ReactionEmojiPicker packs={savedPacks} disabled={busy} pressed={key=>!!ownReaction(key)}
+         {canReact&&policy.mode!=='off'&&expandedReactions?<ReactionEmojiPicker allowed={policy.mode==='selected'?policy.keys:undefined} packs={savedPacks} disabled={busy} pressed={key=>!!ownReaction(key)}
           onSelect={key=>choose(()=>react(key))} onBack={()=>setExpandedReactions(false)}/>:<>
          {canReply&&<button type="button" onClick={()=>choose(()=>onReply(event))}><Icon name="reply"/>Ответить</button>}
-         {canReact&&<div className="reaction-options" aria-label="Реакции">{quickReactions.map(key=><button key={key} type="button" disabled={busy} aria-label={`Реакция ${key}`} aria-pressed={!!ownReaction(key)} onClick={()=>choose(()=>react(key))}>{key}</button>)}<button className="expand-reactions" type="button" aria-expanded={false} aria-label="Ещё реакции" onClick={()=>setExpandedReactions(true)}><Icon name="down"/></button></div>}
+         {canReact&&policy.mode!=='off'&&<div className="reaction-options" aria-label="Реакции">{quickKeys.map(key=><button key={key} type="button" disabled={busy} aria-label={`Реакция ${key}`} aria-pressed={!!ownReaction(key)} onClick={()=>choose(()=>react(key))}><ReactionMark value={key}/></button>)}<button className="expand-reactions" type="button" aria-expanded={false} aria-label="Ещё реакции" onClick={()=>setExpandedReactions(true)}><Icon name="down"/></button></div>}
          <button type="button" onClick={()=>choose(()=>onAction('copy',event))}><Icon name="copy"/>Копировать текст</button>
          {event.replyEventId&&<button type="button" onClick={()=>choose(()=>void jumpById(event.replyEventId!))}><Icon name="reply"/>К оригиналу</button>}
          {canPin&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('pin',event))}><Icon name={pins.includes(id)?'unpin':'pin'}/>{pins.includes(id)?'Открепить':'Закрепить сообщение'}</button>}
-         {isText&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('forward',event))}><Icon name="forward"/>Переслать</button>}
+         {broadcast&&<button type="button" onClick={()=>choose(()=>onAction('copy-link',event))}><Icon name="link"/>Скопировать ссылку на пост</button>}
+         {(isText||broadcast)&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('forward',event))}><Icon name="forward"/>Переслать</button>}
          {canReply&&own&&isText&&<button type="button" disabled={busy} onClick={()=>choose(()=>onAction('edit',event))}><Icon name="edit"/>Изменить</button>}
          {canDelete&&<button className="danger-action" type="button" disabled={busy} onClick={()=>choose(()=>onAction('delete',event))}><Icon name="trash"/>Удалить</button>}
          </>}
@@ -515,8 +525,10 @@ function Timeline({room,client,userId,status,onReply,onAction,onReact,onStickerP
      </div>
      {!visual&&!albumTail&&stamp}
     </div>
-   {canAct&&canReact&&!own&&!albumTail&&<button className="message-quick-reaction" type="button" disabled={busy}
-    aria-label="Быстрая реакция: сердце" aria-pressed={!!ownReaction(fastReaction)} onClick={()=>react(fastReaction)}>{fastReaction}</button>}
+   {broadcast&&!albumTail&&canAct&&room&&<PostCommentsButton client={client} channel={room} post={event} open={openComments}/>}
+   {broadcast&&!albumTail&&canAct&&<button className="channel-forward" type="button" aria-label="Переслать пост" onClick={()=>onAction('forward',event)}><Icon name="forward" size={18}/></button>}
+   {canAct&&canReact&&hoverReaction&&(!own||broadcast)&&!albumTail&&<button className="message-quick-reaction" type="button" disabled={busy}
+    aria-label={`Быстрая реакция: ${hoverReaction}`} aria-pressed={!!ownReaction(hoverReaction)} onClick={()=>react(hoverReaction)}><ReactionMark value={hoverReaction}/></button>}
    </article>
    </div>
   </React.Fragment>;
@@ -597,7 +609,7 @@ function App(){
  const [inviteQuery,setInviteQuery]=useState('');
  const [replies,setReplies]=useState<Record<string,sdk.MatrixEvent|undefined>>({});
  const [action,setAction]=useState<{kind:MessageAction;event:sdk.MatrixEvent;roomId:string}|null>(null);
- const [newRoom,setNewRoom]=useState<'direct'|'group'|null>(null);
+ const [newRoom,setNewRoom]=useState<'direct'|'group'|'channel'|null>(null);
  const [roomName,setRoomName]=useState('');
  const [invitees,setInvitees]=useState('');
  const newRoomDialog=useRef<HTMLDialogElement>(null);
@@ -693,6 +705,16 @@ function App(){
   Number(!!b.tags['m.favourite'])-Number(!!a.tags['m.favourite'])||b.getLastActiveTimestamp()-a.getLastActiveTimestamp()
  )??[];
  const room=client?.getRoom(roomId)??null;
+ const channel=!!room&&isBroadcastRoom(room);
+ const linkedRoom=channel&&client&&room?discussionRoomId(client,room):undefined;
+ const [settingsRoom,setSettingsRoom]=useState<string>();
+ const [postComments,setPostComments]=useState<{post:sdk.MatrixEvent;trigger:HTMLButtonElement}>();
+ const activeComments=room&&postComments?.post.getRoomId()===room.roomId?postComments:undefined;
+ useEffect(()=>client?observeChannelPosts(client):undefined,[client]);
+ function closeComments(){
+  setPostComments(undefined);
+  requestAnimationFrame(()=>activeComments?.trigger.focus({preventScroll:true}));
+ }
  const canWrite=!!session&&room?.getMyMembership()==='join'&&room.currentState.maySendEvent(sdk.EventType.RoomMessage,session.userId);
  useEffect(()=>{
   if(!session)return;
@@ -778,7 +800,11 @@ function App(){
   return client?.getRoomPushRule('global',id)?.actions.some(action=>action==='dont_notify')??false;
  }
  function roomActions(target:sdk.Room,peer?:string){
+  const broadcast=isBroadcastRoom(target);
+  const related=client&&broadcast?discussionRoomId(client,target):undefined;
   return <div className="room-detail-actions">
+   {roomMenu?.fromHeader&&broadcast&&session&&canEditChannel(target,session.userId)&&<button type="button" onClick={()=>{closeRoomMenu();setSettingsRoom(target.roomId)}}><Icon name="edit"/>Настройки канала</button>}
+   {roomMenu?.fromHeader&&related&&client?.getRoom(related)?.getMyMembership()==='join'&&<button type="button" onClick={()=>{closeRoomMenu();selectRoom(related)}}><Icon name="chat"/>Группа обсуждения</button>}
    {roomMenu?.fromHeader&&client&&(!isBroadcastRoom(target)||activeCall(client,target))&&<button type="button" onClick={()=>{
     closeRoomMenu();
     setCall({roomId:target.roomId,intent:intentFor(!!peer,true,activeCall(client,target))});
@@ -877,7 +903,7 @@ function App(){
  </div>}
  </>}</section>:<>
  <div className="conversation-layout">
- <section className="chat" aria-label="Переписка" data-file-drag={fileDrag}
+ <section className="chat" aria-label="Переписка" data-channel={channel} inert={!!activeComments} data-file-drag={fileDrag}
   onDragOver={event=>{if(canWrite&&event.dataTransfer.types.includes('Files')){event.preventDefault();event.dataTransfer.dropEffect='copy';setFileDrag(true)}}}
   onDragLeave={event=>{if(!(event.relatedTarget instanceof Node&&event.currentTarget.contains(event.relatedTarget)))setFileDrag(false)}}
   onDrop={event=>{setFileDrag(false);if(canWrite&&event.dataTransfer.files.length){event.preventDefault();addFiles(roomId,Array.from(event.dataTransfer.files))}}}>
@@ -903,12 +929,18 @@ function App(){
    }}/>
   </div>}
  </header>}
- <Timeline key={'timeline:'+roomId} room={room} client={client} userId={session.userId} status={status} busy={busy} searchOpen={searchOpen} setSearchOpen={setSearchOpen} closeSearch={closeSearch} jumpRequest={jumpRequest} savedPacks={savedPacks}
+ <Timeline key={'timeline:'+roomId} room={room} client={client} userId={session.userId} status={status} busy={busy} searchOpen={searchOpen} setSearchOpen={setSearchOpen} closeSearch={closeSearch} jumpRequest={jumpRequest} savedPacks={savedPacks} openComments={(post,trigger)=>{setRoomDetails(null);setPostComments({post,trigger})}}
  onStickerPack={event=>{setSelectedSticker(event);setMediaTab('sticker');setEmojiOpen(true)}}
  onProfile={(id,trigger)=>openDetails({kind:'user',userId:id},trigger)}
  onRetry={event=>run(async()=>{if(client&&room){await client.resendEvent(event,room);const body=event.getContent().body;if(typeof body==='string'&&event.getContent().msgtype===sdk.MsgType.Text)updateDraft(roomId,'',body)}})}
  onAction={(kind,event)=>{
   if(kind==='copy'){void navigator.clipboard.writeText(messageBody(event)).catch(()=>setError('Не удалось скопировать сообщение'));return}
+  if(kind==='copy-link'){
+   const id=event.getId();
+   if(id)void navigator.clipboard.writeText('https://matrix.to/#/'+encodeURIComponent(roomId)+'/'+encodeURIComponent(id))
+    .catch(()=>setError('Не удалось скопировать ссылку'));
+   return;
+  }
   if(kind==='pin'){
    const id=event.getId();
    if(!client||!room||!id)return;
@@ -924,7 +956,7 @@ function App(){
  onReact={(id,key,ownReaction)=>run(async()=>{
   if(!client)return;
   if(ownReaction)await client.redactEvent(roomId,ownReaction);
-  else await client.sendEvent(roomId,sdk.EventType.Reaction,{'m.relates_to':{rel_type:sdk.RelationType.Annotation,event_id:id,key}});
+  else if(room?.currentState.maySendEvent(sdk.EventType.Reaction,session.userId)&&(!channel||allowsReaction(reactionPolicy(room),key)))await client.sendEvent(roomId,sdk.EventType.Reaction,{'m.relates_to':{rel_type:sdk.RelationType.Annotation,event_id:id,key}});
  })}
  onReply={event=>{setReplies(current=>({...current,[roomId]:event}));composerInput.current?.focus()}}/>
  {room?.getMyMembership()==='invite'&&client&&<div className="invite-actions glass">
@@ -951,7 +983,7 @@ function App(){
  if(mediaTab==='emoji')setEmojiOpen(false);
  updateDraft(roomId,'',text)})}}>
  <label className="attach icon-button" title="Прикрепить файл"><Icon name="clip" size={22}/><input aria-label="Прикрепить файлы" type="file" multiple onChange={event=>{addFiles(roomId,Array.from(event.target.files??[]));event.target.value=''}}/></label>
- <ComposerInput key={roomId} ref={composerInput} value={text} packs={savedPacks}
+ <ComposerInput key={roomId} ref={composerInput} label={channel?"Публикация":"Сообщение"} value={text} packs={savedPacks}
   onFiles={files=>addFiles(roomId,files)} onChange={value=>updateDraft(roomId,value)}
   onTyping={()=>{if(emojiOpen&&mediaTab==='emoji')setEmojiOpen(false)}}/>
  <button type="button" className="icon-button" aria-label="Медиапанель" title="Эмодзи, стикеры и GIF" aria-expanded={emojiOpen} onClick={event=>{
@@ -975,13 +1007,23 @@ function App(){
  {visibleVideo&&room&&client&&<VideoNote key={'video:'+roomId} client={client} roomId={roomId} close={()=>setVideoRoom('')}/>}
  {canWrite&&room&&client&&<VoiceRecorder key={'voice:'+roomId} client={client} roomId={roomId} encrypted={room.hasEncryptionStateEvent()} idleHidden={!!text.trim()||visibleVideo} videoMode={recordMode==='video'&&room.hasEncryptionStateEvent()} onVideo={()=>setVideoRoom(roomId)}/>}
  </div>
- {room?.getMyMembership()==='join'&&!canWrite&&<small className="read-only-chat">{isBroadcastRoom(room)?'Публиковать могут администраторы':'Отправка сообщений недоступна'}</small>}
+ {room?.getMyMembership()==='join'&&!canWrite&&(channel?<button type="button" className="channel-subscriber-bar glass" disabled={busy} onClick={()=>void run(async()=>{
+  await client!.setRoomMutePushRule('global',roomId,!muted(roomId));
+  refresh(value=>value+1);
+ })}><Icon name={muted(roomId)?'bell':'mute'} size={19}/>{muted(roomId)?'Включить уведомления':'Отключить уведомления'}</button>:<small className="read-only-chat">Отправка сообщений недоступна</small>)}
  </section>
+ {room&&client&&activeComments&&<ChannelComments key={activeComments.post.getId()} client={client} channel={room} post={activeComments.post}
+  close={closeComments} openGroup={id=>{setPostComments(undefined);selectRoom(id)}} describe={messageBody}/>}
  {room&&client&&presentation&&roomDetails&&<ConversationDetails key={roomId} room={room} client={client} avatar={presentation.avatar} target={roomDetails}
   close={closeDetails} openUser={id=>openDetails({kind:'user',userId:id})} openDirect={openDirect}
   peer={presentation.peer} peerActivity={peerActivity} openBlock={openBlock}
+  channelActions={channel?{canEdit:canEditChannel(room,session.userId),edit:()=>setSettingsRoom(roomId),muted:muted(roomId),
+   toggleMute:()=>void run(async()=>{await client.setRoomMutePushRule('global',roomId,!muted(roomId));refresh(value=>value+1)}),
+   discussion:linkedRoom&&client.getRoom(linkedRoom)?.getMyMembership()==='join'?()=>selectRoom(linkedRoom):undefined}:undefined}
   openChat={selectRoom} jump={id=>{setJumpRequest({id});closeDetails()}} describe={messageBody}/>}
  </div>
+ {client&&settingsRoom&&client.getRoom(settingsRoom)&&<ChannelSettings key={settingsRoom} room={client.getRoom(settingsRoom)!}
+  client={client} packs={savedPacks} close={()=>setSettingsRoom(undefined)} changed={()=>refresh(value=>value+1)}/>}
  {roomMenu&&menuRoom&&<ContextActions anchor={roomMenu} close={()=>setRoomMenu(null)} label="Действия с чатом">{roomActions(menuRoom,menuPeer)}</ContextActions>}
  {client&&blockUser&&<Confirm title={`${blocked?'Разблокировать':'Заблокировать'} ${userPresentation(client,room,blockUser).name}?`}
   action={blocked?'Разблокировать':'Заблокировать'} busy={busy} onCancel={()=>{setBlockUser(null);setError('')}}
@@ -1000,16 +1042,18 @@ function App(){
     throw Error('Укажите полные Matrix ID других пользователей');
    }
    if(newRoom==='direct'&&users.length!==1)throw Error('Для личного чата укажите один Matrix ID');
-   if(newRoom==='group'&&!roomName.trim())return;
+   if(newRoom!=='direct'&&!roomName.trim())return;
    const created=await client.createRoom({
     preset:sdk.Preset.PrivateChat,
-    name:newRoom==='group'?roomName.trim():undefined,
+    name:newRoom!=='direct'?roomName.trim():undefined,
+    power_level_content_override:newRoom==='channel'?{events_default:50,events:{'m.reaction':0,'m.room.redaction':0}}:undefined,
     invite:users,
     is_direct:newRoom==='direct',
     initial_state:[{type:sdk.EventType.RoomEncryption,state_key:'',content:{algorithm:'m.megolm.v1.aes-sha2'}}],
    });
    setNewRoom(null);
    selectRoom(created.room_id);
+   if(newRoom==='channel')setSettingsRoom(created.room_id);
    if(newRoom==='direct'){
     const direct=client.getAccountData(sdk.EventType.Direct)?.getContent()??{};
     const existing=direct[users[0]];
@@ -1017,10 +1061,10 @@ function App(){
    }
   })}}>
    <h2>Новый чат</h2>
-   <select value={newRoom} onChange={event=>setNewRoom(event.target.value==='group'?'group':'direct')} aria-label="Тип чата">
-    <option value="direct">Личный чат</option><option value="group">Группа</option>
+   <select value={newRoom} onChange={event=>setNewRoom(event.target.value as 'direct'|'group'|'channel')} aria-label="Тип чата">
+    <option value="direct">Личный чат</option><option value="group">Группа</option><option value="channel">Канал</option>
    </select>
-   {newRoom==='group'&&<input aria-label="Название группы" placeholder="Название группы" required value={roomName} onChange={event=>setRoomName(event.target.value)}/>}
+   {newRoom!=='direct'&&<input aria-label="Название" placeholder={newRoom==='channel'?'Название канала':'Название группы'} required value={roomName} onChange={event=>setRoomName(event.target.value)}/>}
    <input type="search" aria-label="Поиск участников" placeholder="Имя или Matrix ID" value={inviteQuery} onChange={event=>setInviteQuery(event.target.value)}/>
    <UserDirectory client={client} query={inviteQuery} choose={id=>{
     setInvitees(current=>newRoom==='direct'?id:[...new Set([...current.split(/[\s,]+/).filter(Boolean),id])].join(', '));
@@ -1055,11 +1099,18 @@ function App(){
     }
     const sender=action.event.getSender();
     const author=sender?userPresentation(client,source,sender).name:'';
-    await client.sendTextMessage(destination.roomId,author?`Переслано от ${author}\n\n${messageBody(action.event)}`:messageBody(action.event));
+    if(isBroadcastRoom(source)){
+     const copied=copyPostContent(action.event);
+     if(!copied)throw Error('Этот пост нельзя переслать');
+     const attribution=action.event.getContent()[forwardedField];
+     const content={...copied.content,[forwardedField]:typeof attribution?.name==='string'?attribution:
+      {name:source.name,roomId:source.roomId,eventId:id,isChannel:true}};
+     await client.sendEvent(destination.roomId,copied.type,content);
+    }else await client.sendTextMessage(destination.roomId,author?`Переслано от ${author}\n\n${messageBody(action.event)}`:messageBody(action.event));
    }
    setAction(null);
   })}}>
-   <h2>{action.kind==='edit'?'Изменить сообщение':action.kind==='delete'?'Удалить сообщение?':'Переслать текст'}</h2>
+   <h2>{action.kind==='edit'?'Изменить сообщение':action.kind==='delete'?'Удалить сообщение?':'Переслать сообщение'}</h2>
    {action.kind==='edit'&&<input aria-label="Новый текст" value={actionValue} onChange={event=>setActionValue(event.target.value)} autoFocus/>}
    {action.kind==='forward'&&<div className="forward-rooms" aria-label="Чат назначения">
     {joinedRooms.filter(r=>r.getMyMembership()==='join'&&(!client.getRoom(action.roomId)?.hasEncryptionStateEvent()||r.hasEncryptionStateEvent())).map(r=>

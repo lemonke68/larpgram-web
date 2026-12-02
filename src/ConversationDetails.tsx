@@ -38,9 +38,10 @@ function ContactInformation({client,userId}:{client:MatrixClient;userId:string})
   </section>;
 }
 
-export function ConversationDetails({room,client,target,avatar,close,openUser,jump,openDirect,openChat,describe,peer,peerActivity,openBlock}:{
+export function ConversationDetails({room,client,target,avatar,close,openUser,jump,openDirect,openChat,describe,peer,peerActivity,openBlock,channelActions}:{
   room:Room;client:MatrixClient;target:DetailsTarget;avatar:Parameters<typeof Avatar>[0];close:()=>void;
   openUser:(id:string)=>void;jump:(id:string)=>void;openDirect:(id:string)=>void;openChat:(id:string)=>void;
+  channelActions?:{canEdit:boolean;edit:()=>void;muted:boolean;toggleMute:()=>void;discussion?:()=>void};
   peer?:string;peerActivity:ReturnType<typeof useContactActivity>;openBlock:(id:string)=>void;describe:(event:MatrixEvent)=>string;
 }){
   const [tab,setTab]=useState<Category>();
@@ -52,6 +53,7 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
   const scroller=useRef<HTMLElement>(null);
   const request=useRef(false);
   const [page,setPage]=useState(0);
+  const [linkFeedback,setLinkFeedback]=useState('');
   const closeButton=useRef<HTMLButtonElement>(null);
   const channel=isBroadcastRoom(room);
   const userId=target.kind==='user'?target.userId:peer;
@@ -123,6 +125,7 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
     onKeyDown={event=>{if(event.key==='Escape'&&!event.defaultPrevented){event.stopPropagation();close()}}}>
     <header><button ref={closeButton} type="button" className="icon-button" aria-label="Закрыть панель" title="Закрыть панель" onClick={close}><Icon name="close"/></button>
       <h2>{profile?'Профиль':channel?'О канале':'О чате'}</h2>
+      {channelActions?.canEdit&&!profile&&<IconButton icon="edit" label="Настройки канала" onClick={channelActions.edit}/>}
       {canContact&&<IconButton icon="ban" label={client.getIgnoredUsers().includes(userId)?'Разблокировать пользователя':'Заблокировать пользователя'} onClick={()=>openBlock(userId)}/>}
     </header>
     <div className="details-identity"><Avatar {...(profile??avatar)}/><h3>{profile?.name??room.name}</h3>
@@ -131,7 +134,15 @@ export function ConversationDetails({room,client,target,avatar,close,openUser,ju
     </div>
     {userId&&<ContactInformation key={userId} client={client} userId={userId}/>}
     {!userId&&<>
-      {typeof topic==='string'&&topic&&<p className="details-topic">{topic}</p>}
+      {channelActions?<section className="channel-info-card">
+       {topic&&<div><Icon name="file"/><span>{topic}<small>Описание</small></span></div>}
+       <div><Icon name="link"/><span>{room.getCanonicalAlias()??room.roomId}<small>Ссылка на канал</small></span>
+        <IconButton icon="copy" label="Скопировать ссылку" onClick={()=>void navigator.clipboard.writeText('https://matrix.to/#/'+encodeURIComponent(room.getCanonicalAlias()??room.roomId)).then(()=>setLinkFeedback('Ссылка скопирована'),()=>setLinkFeedback('Не удалось скопировать ссылку'))}/></div>
+       {linkFeedback&&<small role="status">{linkFeedback}</small>}
+       <button type="button" className="channel-info-notifications" role="switch" aria-checked={!channelActions.muted} onClick={channelActions.toggleMute}><Icon name={channelActions.muted?'mute':'bell'}/><span>Уведомления</span><i aria-hidden="true"/></button>
+       {channelActions.canEdit&&<button type="button" onClick={channelActions.edit}><Icon name="account"/><span>{memberCountLabel(room)}</span><Icon name="chevron"/></button>}
+       {channelActions.discussion&&<button type="button" onClick={channelActions.discussion}><Icon name="chat"/><span>Группа обсуждения</span><Icon name="chevron"/></button>}
+      </section>:typeof topic==='string'&&topic&&<p className="details-topic">{topic}</p>}
       {Array.isArray(pins)&&pins.length>0&&<details><summary>Закрепы · {pins.length}</summary><ul>
         {pins.filter((id):id is string=>typeof id==='string').map(id=>{
           const event=room.findEventById(id);
