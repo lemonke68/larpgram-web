@@ -26,6 +26,7 @@ import {ComposerMedia,rememberPickerGif,rememberPickerSticker,type PickerGif,typ
 import {ComposerInput,type ComposerInputHandle} from './ComposerInput';
 import {ReactionEmojiPicker} from './ReactionEmojiPicker';
 import {ChannelSettings,ReactionMark} from './ChannelSettings';
+import {assistantDefaults,configureChannelRoles} from './channelPermissions';
 import {ChannelComments,PostCommentsButton} from './ChannelComments';
 import {allowsReaction,canEditChannel,copyPostContent,discussionRoomId,forwardedField,observeChannelPosts,reactionPolicy} from './channels';
 import {inlineEmotes,isMxc,packMessage,useSavedPacks,type ImagePack} from './imagePacks';
@@ -1046,7 +1047,7 @@ function App(){
    const created=await client.createRoom({
     preset:sdk.Preset.PrivateChat,
     name:newRoom!=='direct'?roomName.trim():undefined,
-    power_level_content_override:newRoom==='channel'?{events_default:50,events:{'m.reaction':0,'m.room.redaction':0}}:undefined,
+    power_level_content_override:newRoom==='channel'?configureChannelRoles({},assistantDefaults):undefined,
     invite:users,
     is_direct:newRoom==='direct',
     initial_state:[{type:sdk.EventType.RoomEncryption,state_key:'',content:{algorithm:'m.megolm.v1.aes-sha2'}}],

@@ -58,7 +58,8 @@ export function allowsReaction(policy: ReactionPolicy, key: string) {
 }
 
 export function canEditChannel(room: Room, userId: string) {
- return [EventType.RoomName, EventType.RoomTopic, EventType.RoomAvatar, discussionType, reactionPolicyType]
+ return (room.getMember(userId)?.powerLevel ?? 0) >= 50 ||
+  [EventType.RoomName, EventType.RoomTopic, EventType.RoomAvatar, EventType.RoomPowerLevels, discussionType, reactionPolicyType]
   .some(type => room.currentState.maySendStateEvent(type, userId));
 }
 

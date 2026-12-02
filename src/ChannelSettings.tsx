@@ -3,6 +3,7 @@ import {EventType, JoinRule, Preset, type MatrixClient, type Room} from 'matrix-
 import {Avatar, MatrixEmoticon} from './Avatar';
 import {Button, IconButton} from './Controls';
 import {Icon} from './Icon';
+import {ChannelMembers} from './ChannelMembers';
 import {ReactionEmojiPicker} from './ReactionEmojiPicker';
 import {allowsReaction, discussionRoomId, discussionType, enableSubscriberReactions, reactionPolicy, reactionPolicyType, type ReactionPolicy} from './channels';
 import {isMxc, type ImagePack} from './imagePacks';
@@ -29,7 +30,6 @@ export function ChannelSettings({client, room, packs, close, changed}: {
  const created = useRef<string>(undefined);
  const [policy, setPolicy] = useState(reactionPolicy(room));
  const [picker, setPicker] = useState(false);
- const [invitee, setInvitee] = useState('');
  const user = client.getSafeUserId();
  const may = (type: string) => room.currentState.maySendStateEvent(type, user);
  const peers = directPeers(client);
@@ -56,7 +56,7 @@ export function ChannelSettings({client, room, packs, close, changed}: {
  const reactionLabel: Record<ReactionPolicy['mode'], string> = {
   all: 'Все реакции', selected: 'Только выбранные', off: 'Реакции отключены',
  };
- const heading = {profile: 'Настройки канала', discussion: 'Обсуждение', reactions: 'Реакции', members: 'Подписчики'}[pane];
+ const heading = {profile: 'Настройки канала', discussion: 'Обсуждение', reactions: 'Реакции', members: 'Участники и права'}[pane];
 
  return <dialog ref={dialog} className="message-dialog channel-settings" onCancel={event => {
   event.preventDefault();
@@ -97,7 +97,7 @@ export function ChannelSettings({client, room, packs, close, changed}: {
    <div className="channel-settings-links">
     {may(discussionType) && <button type="button" disabled={busy} onClick={() => show('discussion')}><Icon name="chat"/>Обсуждение<small>{linked ? client.getRoom(linked)?.name ?? 'Подключено' : 'Не подключено'}</small><Icon name="chevron"/></button>}
     {may(reactionPolicyType) && <button type="button" disabled={busy} onClick={() => show('reactions')}><Icon name="heart"/>Реакции<small>{reactionLabel[policy.mode]}</small><Icon name="chevron"/></button>}
-    <button type="button" disabled={busy} onClick={() => show('members')}><Icon name="account"/>Подписчики<small>{room.getJoinedMemberCount()}</small><Icon name="chevron"/></button>
+    <button type="button" disabled={busy} onClick={() => show('members')}><Icon name="account"/>Участники и права<small>{room.getJoinedMemberCount()}</small><Icon name="chevron"/></button>
    </div>
   </>}
   {pane === 'discussion' && <div className="channel-settings-content">
@@ -149,23 +149,7 @@ export function ChannelSettings({client, room, packs, close, changed}: {
    </>}
    <Button type="submit" variant="primary" busy={busy} disabled={policy.mode === 'selected' && !policy.keys.length}>Сохранить</Button>
   </form>}
-  {pane === 'members' && <div className="channel-settings-content">
-   {room.currentState.maySendStateEvent(EventType.RoomPowerLevels, user) && <form onSubmit={event => {
-    event.preventDefault();
-    void save(async () => { await client.invite(room.roomId, invitee.trim()); setInvitee(''); });
-   }}>
-    <label>Пригласить по Matrix ID<input value={invitee} onChange={event => setInvitee(event.target.value)} required placeholder="@имя:сервер"/></label>
-    <Button type="submit" busy={busy}>Пригласить</Button>
-   </form>}
-   <ul className="channel-member-list">{room.getJoinedMembers().map(member => <li key={member.userId}>
-    <Avatar name={member.name} identity={member.userId} mxc={member.getMxcAvatarUrl()}/>
-    <span>{member.name}<small>{member.userId}</small></span>
-    {room.currentState.maySendStateEvent(EventType.RoomPowerLevels, user) && member.userId !== user &&
-     (room.getMember(user)?.powerLevel ?? 0) > member.powerLevel && <Button disabled={busy}
-      onClick={() => void save(async () => { await client.setPowerLevel(room.roomId, member.userId, member.powerLevel >= 50 ? undefined : 50); })}>
-      {member.powerLevel >= 50 ? 'Снять права' : 'Назначить модератором'}</Button>}
-   </li>)}</ul>
-  </div>}
+  {pane === 'members' && <ChannelMembers client={client} room={room} busy={busy} save={save}/>}
   {error && <p role="alert" className="error">{error}</p>}
  </dialog>;
 }

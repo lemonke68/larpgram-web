@@ -1561,3 +1561,7 @@ audio { max-width: 100%; }
 .channel-comment-composer textarea, .channel-settings textarea { color: var(--text); font: inherit; background: var(--glass); border: 1px solid var(--line); }
 .channel-comment-composer textarea { resize: vertical; }
 .message-row[data-channel-post="true"] .channel-comments-button { border-inline: 0; border-bottom: 0; border-radius: 0 0 12px 12px; padding-inline: 9px; }
+.channel-role-member { flex-wrap: wrap; }
+.channel-role-actions { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: end; }
+.channel-role-actions > label { flex: 1 1 90px; }
+.channel-settings-content > section > h3 { margin: 0; color: var(--muted); font-size: .9rem; }
